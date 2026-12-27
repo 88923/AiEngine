@@ -1549,6 +1549,14 @@ extern "C" {
 
 #define LLAMA_AFFECT_N_EMOTIONS  21
 #define LLAMA_AFFECT_N_CHEMICALS 24
+#define LLAMA_AFFECT_N_REGARD    4
+
+    enum llama_affect_regard_id {
+        LLAMA_AFFECT_REGARD_TRUST = 0,       // how much the user's words are trusted
+        LLAMA_AFFECT_REGARD_RESPECT,         // how much weight their appraisal carries
+        LLAMA_AFFECT_REGARD_AFFECTION,       // how warmly the user is held
+        LLAMA_AFFECT_REGARD_FAMILIARITY,     // how well the user is known
+    };
 
     enum llama_affect_source {
         LLAMA_AFFECT_SOURCE_INPUT = 0,
@@ -1573,6 +1581,7 @@ extern "C" {
         float emotions [LLAMA_AFFECT_N_EMOTIONS];
         float chemicals[LLAMA_AFFECT_N_CHEMICALS];
         float baselines[LLAMA_AFFECT_N_CHEMICALS]; // allostasis: traits drift over time
+        float regard   [LLAMA_AFFECT_N_REGARD];    // how highly the user is regarded (trust, respect, affection, familiarity)
     };
 
     struct llama_affect_params {
@@ -1619,6 +1628,7 @@ extern "C" {
     /// @details Names of the emotions / chemicals (index in llama_affect_state), for display.
     LLAMA_API const char * llama_affect_emotion_name (int32_t emotion);
     LLAMA_API const char * llama_affect_chemical_name(int32_t chemical);
+    LLAMA_API const char * llama_affect_regard_name  (int32_t regard);
 
     /// @details Fill the default affect state: emotions 0, chemicals at their baseline.
     LLAMA_API void llama_affect_state_default(struct llama_affect_state * state);

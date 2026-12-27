@@ -1161,12 +1161,16 @@ public:
         j["emotions"]  = json::object();
         j["chemicals"] = json::object();
         j["baselines"] = json::object();
+        j["regard"]    = json::object();
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
             j["emotions"][llama_affect_emotion_name(e)] = st.emotions[e];
         }
         for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
             j["chemicals"][llama_affect_chemical_name(c)] = st.chemicals[c];
             j["baselines"][llama_affect_chemical_name(c)] = st.baselines[c];
+        }
+        for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
+            j["regard"][llama_affect_regard_name(r)] = st.regard[r];
         }
         return j;
     }
@@ -1194,6 +1198,7 @@ public:
         read("emotions",  st.emotions,  LLAMA_AFFECT_N_EMOTIONS,  llama_affect_emotion_name);
         read("chemicals", st.chemicals, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
         read("baselines", st.baselines, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
+        read("regard",    st.regard,    LLAMA_AFFECT_N_REGARD,    llama_affect_regard_name);
     }
 
     void affect_state_load_file() {
@@ -7122,6 +7127,10 @@ void server_routes::init_routes() {
             out["chemicals"][llama_affect_chemical_name(c)] = st.chemicals[c];
             out["chemical_baselines"][llama_affect_chemical_name(c)] = st.baselines[c];
         }
+        out["regard"] = json::object();
+        for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
+            out["regard"][llama_affect_regard_name(r)] = st.regard[r];
+        }
 
         res->ok(out);
         return res;
@@ -7183,6 +7192,21 @@ void server_routes::init_routes() {
             ctx_server.affect_state_save_file(st);
             res->ok(out);
             return res;
+        } else if (action == "set_regard") {
+            if (body.contains("regard")) {
+                const json & obj = body.at("regard");
+                if (obj.is_object()) {
+                    for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
+                        const char * name = llama_affect_regard_name(r);
+                        if (obj.contains(name)) {
+                            const json & v = obj.at(name);
+                            if (v.is_number()) {
+                                st.regard[r] = std::max(0.0f, std::min(1.0f, v.get<float>()));
+                            }
+                        }
+                    }
+                }
+            }
         } else if (action == "set" || action == "inject_emotion" || action == "inject_chemical") {
             const bool inject = action != "set";
             const auto apply_obj = [&](const json & obj, float * dst, int n, const char * (*name_fn)(int32_t)) {
@@ -7203,6 +7227,9 @@ void server_routes::init_routes() {
             }
             if (body.contains("chemicals") && (action != "inject_emotion")) {
                 apply_obj(body.at("chemicals"), st.chemicals, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
+            }
+            if (body.contains("regard") && action == "set") {
+                apply_obj(body.at("regard"), st.regard, LLAMA_AFFECT_N_REGARD, llama_affect_regard_name);
             }
         } else if (action != "get") {
             res->error(format_error_response("unknown affect action: " + action, ERROR_TYPE_INVALID_REQUEST));

@@ -337,6 +337,10 @@ INDEX_HTML = r"""<!doctype html>
   .bar > i { display: block; height: 100%; width: 0%; background: #3d8bd4; }
   .val { text-align: right; color: #93a7ba; }
   .note { color: #8a9b86; margin: 6px 0; white-space: pre-wrap; }
+  .ctl { display: flex; gap: 4px; margin: 4px 0; align-items: center; }
+  .sel, .num, .txt { background: #0c1116; color: #d6e0ea; border: 1px solid #2b3a49; border-radius: 4px; padding: 3px 5px; font: inherit; font-size: 12px; }
+  .num { width: 52px; }
+  .txt { flex: 1; min-width: 0; }
   @media (max-width: 860px) { .wrap { flex-direction: column; } .side { width: auto; flex: 0 0 auto; border-left: 0; border-top: 1px solid #23303c; } }
 </style>
 </head>
@@ -355,6 +359,28 @@ INDEX_HTML = r"""<!doctype html>
     <div class="stat"><span>charge</span><span id="s-charge">-</span></div>
     <div class="stat"><span>temperature</span><span id="s-temp">-</span></div>
     <div class="stat"><span>affect endpoint</span><span id="s-aff">-</span></div>
+    <div class="stat"><span>state has data</span><span id="s-has">-</span></div>
+    <h3>Controls</h3>
+    <div class="ctl">
+      <button class="small" onclick="resetAffect()">Reset emotions</button>
+      <select id="inj-emo" class="sel"></select>
+      <input id="inj-val" class="num" type="number" min="0" max="1" step="0.1" value="0.5">
+      <button class="small" onclick="injectEmotion()">Inject</button>
+    </div>
+    <div class="ctl">
+      <input id="inj-text" class="txt" placeholder="text to appraise through the table">
+      <button class="small" onclick="injectText()">Appraise</button>
+    </div>
+    <div class="ctl">
+      <button class="small" onclick="appraiseRound()">Appraise last user message</button>
+    </div>
+    <div class="ctl">
+      <select id="inj-reg" class="sel"></select>
+      <input id="reg-val" class="num" type="number" min="0" max="1" step="0.1" value="0.5">
+      <button class="small" onclick="setRegard()">Set regard</button>
+    </div>
+    <h3>Regard (user)</h3>
+    <div id="reg"></div>
     <h3>Emotions</h3>
     <div id="emo"></div>
     <h3>Chemicals</h3>
@@ -400,6 +426,7 @@ async function refreshConfig() {
   const c = await r.json();
   makeBars("emo", c.emotions, "emo-");
   makeBars("chem", c.chemicals, "chem-");
+  makeBars("reg", REGARD, "reg-");
   el("head").textContent = "AiEngine affect console  |  model: " + c.model + "  |  beta=" + c.beta + "  temp_k=" + c.temp_k;
 }
 async function refreshAffect() {
@@ -412,10 +439,12 @@ async function refreshAffect() {
       return;
     }
     el("s-aff").textContent = "ok";
+    el("s-has").textContent = a.has_state ? "yes" : "no";
     el("s-charge").textContent = (a.charge !== undefined ? Number(a.charge).toFixed(3) : "-");
     el("s-temp").textContent = (a.temperature !== undefined ? Number(a.temperature).toFixed(3) : "-");
     setBars(EMOTIONS, "emo-", a.emotions);
     setBars(CHEMICALS, "chem-", a.chemicals);
+    setBars(REGARD, "reg-", a.regard);
     el("note").textContent = a.last_event || "";
   } catch (e) {
     el("s-aff").textContent = "error";
@@ -473,6 +502,70 @@ el("input").addEventListener("keydown", (e) => {
 });
 const EMOTIONS = __EMOTIONS__;
 const CHEMICALS = __CHEMICALS__;
+const REGARD = ["trust", "respect", "affection", "familiarity"];
+
+function fillEmoSelect() {
+  const sel = el("inj-emo");
+  if (!sel || sel.options.length) return;
+  for (const e of EMOTIONS) {
+    const o = document.createElement("option");
+    o.value = e;
+    o.textContent = e;
+    sel.appendChild(o);
+  }
+  const rsel = el("inj-reg");
+  if (rsel && !rsel.options.length) {
+    for (const r of REGARD) {
+      const o = document.createElement("option");
+      o.value = r;
+      o.textContent = r;
+      rsel.appendChild(o);
+    }
+  }
+}
+function setRegard() {
+  const name = el("inj-reg").value;
+  const v = Number(el("reg-val").value) || 0;
+  const reg = {}; reg[name] = v;
+  affectPost({ action: "set_regard", regard: reg });
+}
+async function affectPost(payload) {
+  try {
+    const r = await fetch("/api/affect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json();
+    el("note").textContent = j.error ? ("error: " + (j.error.message || JSON.stringify(j.error))) : JSON.stringify(j);
+  } catch (e) {
+    el("note").textContent = "request failed: " + e;
+  }
+  refreshAffect();
+}
+function resetAffect() { affectPost({ action: "reset" }); }
+function injectEmotion() {
+  const name = el("inj-emo").value;
+  const v = Number(el("inj-val").value) || 0;
+  const emo = {}; emo[name] = v;
+  affectPost({ action: "inject_emotion", emotions: emo });
+}
+function injectText() {
+  const t = el("inj-text").value.trim();
+  if (!t) return;
+  affectPost({ action: "appraise", text: t });
+}
+function appraiseRound() {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "user") {
+      affectPost({ action: "appraise", text: history[i].content });
+      return;
+    }
+  }
+  el("note").textContent = "no user message yet";
+}
+
+fillEmoSelect();
 refreshConfig().then(() => refreshAffect());
 setInterval(refreshAffect, 2500);
 </script>

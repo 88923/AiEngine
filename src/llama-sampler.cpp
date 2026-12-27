@@ -4602,6 +4602,11 @@ struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_param
                 all_zero = false;
             }
         }
+        for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
+            if (params->state.regard[r] != 0.0f) {
+                all_zero = false;
+            }
+        }
         if (!all_zero) {
             ctx->affect.state = params->state;
         }
@@ -4626,13 +4631,26 @@ bool llama_sampler_affect_observe(struct llama_sampler * smpl, const llama_token
 
     if (tokens != nullptr && !ctx->token_affect.empty()) {
         float stimulus[LLAMA_AFFECT_N_EMOTIONS];
+        float avg[LLAMA_AFFECT_N_EMOTIONS] = {};
+        size_t n_used = 0;
         for (size_t i = 0; i < n_tokens; ++i) {
             const llama_token t = tokens[i];
             if (t < 0 || t >= ctx->n_vocab) {
                 continue;
             }
             llama_sampler_affect_load_stimulus(ctx, t, stimulus);
+            for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                avg[e] += stimulus[e];
+            }
             llama_affect_observe(&ctx->affect, stimulus, source, ctx->gain);
+            ++n_used;
+        }
+        // empathy: mirror the user's message into the own state (scaled by affection)
+        if (n_used > 0 && (source == LLAMA_AFFECT_SOURCE_INPUT || source == LLAMA_AFFECT_SOURCE_CLASSIFIER)) {
+            for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                avg[e] /= (float) n_used;
+            }
+            llama_affect_observe(&ctx->affect, avg, LLAMA_AFFECT_SOURCE_EMPATHY, ctx->gain);
         }
     }
 

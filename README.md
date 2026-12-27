@@ -2,10 +2,11 @@
 
 Personal fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) with an
 engine-level affect ("feelings") sampler. No prompt tokens are involved: the
-emotion state lives in the sampling chain and biases logits directly.
+emotion state lives in the sampling chain and biases logits, temperature,
+length and (later) the forward pass directly.
 
-This repository is trimmed to one use case: running a few DeepSeek / Qwen3.5 /
-Llama GGUFs locally (12 GB GPU target) with affect modulation.
+This repository is trimmed to one use case: running DeepSeek / Qwen3.5 / Llama
+GGUFs locally (12 GB GPU target) with affect modulation.
 
 ## Supported architectures
 
@@ -22,64 +23,119 @@ Everything else was removed (model implementations, backends other than CPU
 and CUDA, extra tools, tests, docs, conversion scripts). Everything can be
 restored from git history or upstream if needed.
 
-## Build
+## Quick start (GUI + automatic setup)
 
-Windows (MSVC + Ninja), CPU-only:
+```sh
+python GuiStart.py
+```
+
+`GuiStart.py` builds `llama-server` if it is missing (MSVC + Ninja + CUDA when
+available), downloads the model from Hugging Face if `models/` is empty
+(`--hf-repo`, `--quant Q4_K_M`), builds the affect table if missing, starts
+`llama-server` with the affect flags, and opens a local web GUI with chat,
+emotion / chemical / regard bars and controls (reset, inject emotion, appraise
+text, set regard).
+
+Useful flags: `--no-gpu` (CPU), `--no-download`, `--no-build`, `--setup-only`,
+`--beta`, `--temp-k`, `--length`, `--state-file`.
+
+## Build (manual)
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF
 cmake --build build --target llama-cli llama-server
 ```
 
-With CUDA (needs the CUDA toolkit):
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
-cmake --build build --target llama-cli llama-server
-```
-
 Binaries: `build/bin/llama-cli.exe`, `build/bin/llama-server.exe`.
 
-## Models and profiles
+## Affect engine
 
-Model profiles are in `models.yaml`. The active profile is the 9B distill:
+A hybrid state machine inside the sampler.
 
-```sh
-build/bin/llama-server -m models/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf -ngl 99 --ctx-size 8192
-```
+- **21 emotions** (primary state, 0..1): joy, sadness, anger, fear, anxiety,
+  disgust, surprise, curiosity, excitement, affection, gratitude, pride, shame,
+  guilt, hope, calm, boredom, loneliness, envy, amusement, embarrassment.
+- **24 chemicals** (modulate the emotions and the output): dopamine, serotonin,
+  noradrenaline, adrenaline, cortisol, oxytocin, endorphin, GABA, glutamate,
+  acetylcholine, testosterone, melatonin, vasopressin, endocannabinoid,
+  dynorphin, NPY, CRH, adenosine, orexin, glucose, cytokines, BDNF, histamine,
+  prolactin. Emotions release chemicals (emotion -> chemical signature table),
+  chemicals interact (precursor chains, buffering, inhibition) and decay.
+- **Time scales**: per-token reaction, chemical decay, and allostasis (a
+  sustained chemical level slowly becomes the new trait baseline).
+- **State rules**: habituation (repeated stimulus reacts less), moodiness
+  (charge-scaled noise), emotional memory (strong events stored and ruminated
+  later), regard (per-user trust, respect, affection, familiarity).
+- **Appraisal sources** with weights: INPUT 1.00 (user message tokens),
+  CLASSIFIER 0.80, OUTPUT 0.50 (own answer tokens), THOUGHT 0.35 (reasoning
+  tokens - self-reflection matters, less than being told), EMPATHY 0.30
+  (mirror of the user's emotion), MEMORY 0.25, SELF_APPRAISE 0.30.
+- **Output effects**: dynamic temperature from charge; emotion-congruent token
+  logit bias (`beta * dot(emotions, token_row)`); length control (EOS bias
+  from boredom/sadness/anger/anxiety, and a hard cut when charge > 0.85).
 
-For CPU-only runs drop `-ngl 99`.
+The affect state is in `src/llama-affect.h` / `src/llama-affect.cpp`, the
+sampler node in `src/llama-sampler.cpp` (`llama_sampler_affect`).
 
-## Affect sampler
+## Building the affect table
 
-Build a token affect table for the model (needed once per model, since the
-vocabulary is model specific):
+Needed once per model (the vocabulary is model specific). The lexicon is
+`data/lexicon.tsv` (word -> emotion stimulus values, editable); the emotion /
+chemical reference tables are in `data/emotions.tsv`.
 
 ```sh
 python scripts/build_affect_table.py --model models/<model>.gguf --out models/<model>.affect.bin
 ```
 
-Run with affect enabled:
+Writes float16 `[n_vocab * 21]` (42 bytes per token).
+
+## Running with affect
 
 ```sh
-build/bin/llama-server -m models/<model>.gguf \
-    --affect-beta 0.5 \
+build/bin/llama-server -m models/<model>.gguf -ngl 99 --ctx-size 8192 \
     --affect-table models/<model>.affect.bin \
-    --affect-valence 0.2 --affect-arousal 0.1 --affect-dominance 0.0
+    --affect-beta 0.5 --affect-temp 0.5 --affect-gain 1.0 --affect-clamp 1.5 \
+    --affect-length 2.0 --affect-state data/affect_state.json
 ```
 
 Flags:
 
 | flag | meaning |
 |---|---|
-| `--affect-beta N` | logit bias strength (default 0.0 = disabled) |
-| `--affect-table PATH` | token affect table (float32 `[n_vocab * 3]`: valence, arousal, dominance) |
-| `--affect-gain N` | state update gain per accepted token |
-| `--affect-half-life N` | decay half-life in seconds towards the baseline |
+| `--affect-beta N` | logit bias strength (0.0 = disabled) |
+| `--affect-temp N` | charge -> temperature modulation strength |
+| `--affect-gain N` | global stimulus gain multiplier |
 | `--affect-clamp N` | max absolute logit bias per token |
-| `--affect-temp N` | arousal -> temperature modulation strength |
-| `--affect-valence/arousal/dominance N` | initial state |
-| `--no-affect-update` | keep the state fixed |
+| `--affect-length N` | emotion -> length control (EOS logit bias strength, 0 = off) |
+| `--affect-table PATH` | token affect table (float16 `[n_vocab * 21]`) |
+| `--affect-state PATH` | persist the affect state between server runs (JSON) |
+| `--no-affect-update` | do not update the state from accepted tokens |
+
+## Server affect API
+
+- The last user message is appraised into the affect state automatically
+  (`SOURCE_INPUT`); thinking and answer tokens are appraised by the sampler.
+- Final chat responses carry `meta.affect` = `{emotions, chemicals, charge,
+  temperature_scale}`.
+- `GET /affect` -> `{emotions, chemicals, chemical_baselines, regard, charge,
+  temperature, temperature_scale, has_state}`.
+- `POST /affect` -> `{"action": ...}`:
+  - `reset` - emotions 0, chemicals at baseline, regard default
+  - `set` - `{emotions?, chemicals?, regard?}`
+  - `inject_emotion` - `{emotions: {"joy": 0.5}}` adds (clamped)
+  - `inject_chemical` - `{chemicals: {"cortisol": 0.4}}` adds (clamped)
+  - `set_regard` - `{regard: {"trust": 0.7}}`
+  - `appraise` / `inject_text` - `{text: "..."}` appraises raw text through the
+    token affect table (default source CLASSIFIER)
+
+Optional sidecar classifier (`transformers` + a GoEmotions encoder, or the
+zero-dependency table fallback):
+
+```sh
+python scripts/affect_sidecar.py --text "I am so happy today!"
+```
+
+Console chat harness: `python scripts/affect_chat.py --url http://127.0.0.1:8080`
 
 ## Usage rules
 
