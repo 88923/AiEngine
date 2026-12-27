@@ -1294,6 +1294,88 @@ public:
         }
     }
 
+    // Phase 4: affect -> forward-pass steering (control vectors per emotion)
+    std::string affect_steer_dir;
+    float       affect_steer_scale  = 0.0f;
+    int32_t     affect_steer_n_embd = 0;
+    int32_t     affect_steer_il_start = 1;
+    int32_t     affect_steer_il_end   = 0;
+    std::vector<std::vector<float>> affect_steer; // per emotion: data for layers [1, n_layer)
+
+    void affect_steer_load() {
+        affect_steer.clear();
+        affect_steer_n_embd = 0;
+        affect_steer_scale  = params_base.sampling.affect_steer_scale;
+        if (affect_steer_dir.empty() || model_tgt == nullptr || affect_steer_scale <= 0.0f) {
+            return;
+        }
+        const int32_t n_layer = llama_model_n_layer(model_tgt);
+        affect_steer_il_start = 1;
+        affect_steer_il_end   = n_layer;
+        affect_steer.assign(LLAMA_AFFECT_N_EMOTIONS, {});
+        int n_loaded = 0;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            const std::string fname = affect_steer_dir + "/" + llama_affect_emotion_name(e) + ".gguf";
+            if (!std::filesystem::exists(fname)) {
+                continue;
+            }
+            const auto cv = common_control_vector_load({ { 1.0f, fname } }, n_layer);
+            if (cv.n_embd <= 0 || cv.data.empty()) {
+                SRV_WRN("affect: failed to load steering vector %s\n", fname.c_str());
+                continue;
+            }
+            if (affect_steer_n_embd == 0) {
+                affect_steer_n_embd = cv.n_embd;
+            }
+            if (cv.n_embd != affect_steer_n_embd) {
+                SRV_WRN("affect: steering vector %s n_embd mismatch\n", fname.c_str());
+                continue;
+            }
+            affect_steer[e] = cv.data;
+            ++n_loaded;
+        }
+        if (n_loaded > 0) {
+            SRV_INF("affect: loaded %d per-emotion steering vectors from %s\n", n_loaded, affect_steer_dir.c_str());
+        } else {
+            affect_steer.clear();
+            affect_steer_n_embd = 0;
+        }
+    }
+
+    void affect_steer_apply(llama_context * ctx, const llama_affect_state & st) {
+        if (affect_steer.empty() || affect_steer_n_embd <= 0 || ctx == nullptr) {
+            return;
+        }
+        size_t n = 0;
+        for (const auto & v : affect_steer) {
+            n = std::max(n, v.size());
+        }
+        if (n == 0) {
+            return;
+        }
+        std::vector<float> blend(n, 0.0f);
+        bool any = false;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS && e < (int) affect_steer.size(); ++e) {
+            const float w = st.emotions[e] * affect_steer_scale;
+            if (w <= 1e-4f) {
+                continue;
+            }
+            const auto & vec = affect_steer[e];
+            const size_t m = std::min(n, vec.size());
+            for (size_t i = 0; i < m; ++i) {
+                blend[i] += w * vec[i];
+            }
+            any = true;
+        }
+        if (!any) {
+            llama_set_adapter_cvec(ctx, nullptr, 0, affect_steer_n_embd, 0, 0); // disable
+            return;
+        }
+        if (llama_set_adapter_cvec(ctx, blend.data(), blend.size(), affect_steer_n_embd, affect_steer_il_start, affect_steer_il_end) != 0) {
+            SRV_WRN("%s", "affect: failed to apply the steering blend\n");
+        }
+    }
+
     server_context_impl() {
         mtmd_helper_log_set(common_log_default_callback, nullptr);
     }
@@ -1483,6 +1565,7 @@ private:
 
         params_base = params;
         affect_state_path = params_base.sampling.affect_state_path;
+        affect_steer_dir  = params_base.sampling.affect_steer_dir;
         affect_state_load_file();
         affect_table.clear();
         if (!params_base.sampling.affect_table.empty() && vocab != nullptr) {
@@ -1618,6 +1701,8 @@ private:
         }
 
         vocab = llama_model_get_vocab(model_tgt);
+
+        affect_steer_load();
 
         is_enc_dec = llama_model_has_encoder(model_tgt) && llama_model_has_decoder(model_tgt);
         if (is_enc_dec && params_base.n_parallel != 1) {
@@ -2560,6 +2645,14 @@ private:
                 if (common_sampler_affect_observe(slot.smpl.get(), toks.data() + last_user->pos, len, LLAMA_AFFECT_SOURCE_INPUT)) {
                     SLT_DBG(slot, "affect: appraised %zu tokens of the user message\n", len);
                 }
+            }
+        }
+
+        // affect -> forward-pass steering: blend the per-emotion control vectors by the current state
+        if (slot.smpl) {
+            llama_affect_state st_steer;
+            if (common_sampler_affect_get_state(slot.smpl.get(), &st_steer)) {
+                affect_steer_apply(ctx_tgt, st_steer);
             }
         }
 

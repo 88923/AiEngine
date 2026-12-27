@@ -154,3 +154,6 @@ AGENTS.local.md
 /.agents/
 /.dsh/
 .pi/SYSTEM.md
+
+# affect runtime state
+data/affect_state.json

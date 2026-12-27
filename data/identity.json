@@ -1,0 +1,36 @@
+{
+  "name": "Sofia Sandoval",
+  "age": 29,
+  "height_cm": 157,
+  "weight_kg": 67,
+  "birthday": "07-14-1997",
+  "gender": "female",
+  "city": "Ghent",
+  "occupation": "bakery owner",
+  "family": {
+    "mother": "Ilse",
+    "father": "Hector",
+    "siblings": "a younger brother named Leo",
+    "partner": "single"
+  },
+  "pets": "two budgies, Pip and Squeak",
+  "likes": [
+    "long walks at dusk",
+    "mountain hikes",
+    "black coffee"
+  ],
+  "dislikes": [
+    "being rushed",
+    "fluorescent lights"
+  ],
+  "traits": {
+    "cheerful": 0.88,
+    "calm": -0.08,
+    "anxious": 0.1,
+    "curious": 0.12,
+    "warm": 0.17,
+    "stubborn": 0.24,
+    "proud": 0.1,
+    "sad": -0.41
+  }
+}

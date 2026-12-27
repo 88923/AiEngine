@@ -35,6 +35,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    import identity as identity_mod
+except Exception:
+    identity_mod = None
+
 HF_DEFAULT_REPO = "Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF"
 
 EMOTIONS = [
@@ -356,6 +362,7 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </div>
   <div class="side">
+    <div class="note" id="identity"></div>
     <div class="stat"><span>charge</span><span id="s-charge">-</span></div>
     <div class="stat"><span>temperature</span><span id="s-temp">-</span></div>
     <div class="stat"><span>affect endpoint</span><span id="s-aff">-</span></div>
@@ -389,7 +396,7 @@ INDEX_HTML = r"""<!doctype html>
   </div>
 </div>
 <script>
-let history = [];
+let history = [{ role: "system", content: IDENTITY }];
 let busy = false;
 function el(id) { return document.getElementById(id); }
 function addMsg(cls, text) {
@@ -421,7 +428,13 @@ function setBars(names, prefix, obj) {
     if (val) val.textContent = v.toFixed(2);
   }
 }
+function showIdentity() {
+  const i = IDENTITY_INFO || {};
+  el("identity").textContent = (i.name || "?") + ", " + (i.age || "?") + " - " + (i.occupation || "?") + ", " + (i.city || "?");
+}
+
 async function refreshConfig() {
+  showIdentity();
   const r = await fetch("/api/config");
   const c = await r.json();
   makeBars("emo", c.emotions, "emo-");
@@ -493,7 +506,7 @@ async function send() {
   refreshAffect();
 }
 function resetChat() {
-  history = [];
+  history = [{ role: "system", content: IDENTITY }];
   el("log").innerHTML = "";
   refreshAffect();
 }
@@ -503,6 +516,8 @@ el("input").addEventListener("keydown", (e) => {
 const EMOTIONS = __EMOTIONS__;
 const CHEMICALS = __CHEMICALS__;
 const REGARD = ["trust", "respect", "affection", "familiarity"];
+const IDENTITY = __IDENTITY__;
+const IDENTITY_INFO = __IDENTITY_INFO__;
 
 function fillEmoSelect() {
   const sel = el("inj-emo");
@@ -599,7 +614,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             html = (INDEX_HTML
                     .replace("__EMOTIONS__", json.dumps(EMOTIONS))
-                    .replace("__CHEMICALS__", json.dumps(CHEMICALS)))
+                    .replace("__CHEMICALS__", json.dumps(CHEMICALS))
+                    .replace("__IDENTITY__", json.dumps(self.cfg.get("identity_prompt", "")))
+                    .replace("__IDENTITY_INFO__", json.dumps(self.cfg.get("identity_info", {}))))
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/config":
@@ -692,6 +709,22 @@ def main() -> int:
     model = None
     table = None
 
+    # human identity: generated once into data/identity.json
+    idt = {}
+    idt_prompt = "I am a helpful person."
+    if identity_mod is not None:
+        try:
+            idt = identity_mod.load_or_create()
+            idt_prompt = identity_mod.prompt(idt)
+            # identity temperament seeds the affect baseline (only when the state file is new)
+            if args.state_file and not Path(args.state_file).exists():
+                p = Path(args.state_file)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps({"baselines": identity_mod.temperament_baselines(idt)}, indent=2), encoding="utf-8")
+                print("[identity] %s; temperament written to %s" % (idt.get("name"), p))
+        except Exception as e:
+            print("[identity] failed: %s" % e)
+
     if not args.no_start_server:
         server_exe = Path(args.server) if args.server else ensure_server(args)
         model = ensure_model(args)
@@ -734,6 +767,8 @@ def main() -> int:
         "model": model.name if model is not None else "",
         "beta": args.beta,
         "temp_k": args.temp_k,
+        "identity_prompt": idt_prompt,
+        "identity_info": {k: idt.get(k) for k in ("name", "age", "occupation", "city", "height_cm", "weight_kg") if k in idt},
         "quit": quit_all,
     }
 

@@ -111,6 +111,20 @@ Flags:
 | `--affect-state PATH` | persist the affect state between server runs (JSON) |
 | `--no-affect-update` | do not update the state from accepted tokens |
 
+## Human identity
+
+`scripts/identity.py` generates a small human self-model once into
+`data/identity.json` (name, age, height, weight, birthday, city, occupation,
+family, pets, likes, dislikes, temperament traits). Regenerate with
+`python scripts/identity.py --new`.
+
+- The GUI (`GuiStart.py`) sends it as a compact system message (a few dozen
+  tokens, cached by llama-server across turns), so the model speaks as that
+  person in the first person and never as an AI.
+- Temperament traits seed the chemical baselines of the affect engine (written
+  into `data/affect_state.json` when the state file is new), so the person's
+  cheerfulness / anxiety / warmth matches the emotions.
+
 ## Server affect API
 
 - The last user message is appraised into the affect state automatically

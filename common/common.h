@@ -276,6 +276,8 @@ struct common_params_sampling {
     bool    affect_update            = true;   // update the state from accepted tokens
     std::string affect_table;                  // path to the token affect table (float16 [n_vocab * 21])
     std::string affect_state_path;             // optional: persist the affect state between server runs
+    std::string affect_steer_dir;              // optional: directory with per-emotion control vectors (<emotion>.gguf)
+    float   affect_steer_scale       = 0.5f;   // forward-pass steering scale (0.0 = disabled)
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

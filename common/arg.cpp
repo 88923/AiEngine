@@ -2152,6 +2152,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--affect-steer"}, "PATH",
+        "engine-level affect: directory with per-emotion control vectors (<emotion>.gguf) for forward-pass steering",
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_steer_dir = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-steer-scale"}, "N",
+        string_format("engine-level affect: forward-pass steering scale (default: %.2f, 0.0 = disabled)", (double) params.sampling.affect_steer_scale),
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_steer_scale = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--affect-table"}, "PATH",
         "engine-level affect: path to the token affect table (float16 [n_vocab * 21])",
         [](common_params & params, const std::string & value) {
