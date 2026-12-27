@@ -1,0 +1,127 @@
+"""Automatic build of llama-server (MSVC + CMake + Ninja, CUDA when available)."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .spec import ROOT
+
+def find_server() -> Path | None:
+    for rel in ("build/bin/llama-server.exe", "build/bin/llama-server",
+                "build/bin/Release/llama-server.exe"):
+        p = ROOT / rel
+        if p.exists():
+            return p
+    return None
+
+
+def find_vcvars() -> Path | None:
+    if os.name != "nt":
+        return None
+    roots: list[Path] = []
+    vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
+    if vswhere.exists():
+        try:
+            out = subprocess.run(
+                [str(vswhere), "-latest", "-products", "*",
+                 "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                 "-property", "installationPath", "-nologo"],
+                capture_output=True, text=True, timeout=30)
+            for line in out.stdout.splitlines():
+                line = line.strip()
+                if line:
+                    roots.append(Path(line))
+        except Exception:
+            pass
+    for base in (r"C:\Program Files\Microsoft Visual Studio\2022",
+                 r"C:\Program Files (x86)\Microsoft Visual Studio\2022"):
+        p = Path(base)
+        if p.is_dir():
+            for sub in ("BuildTools", "Community", "Professional", "Enterprise"):
+                roots.append(p / sub)
+    for r in roots:
+        cand = r / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+        if cand.exists():
+            return cand
+    return None
+
+
+def find_cmake() -> Path | None:
+    exe = shutil.which("cmake")
+    if exe:
+        return Path(exe)
+    vcv = find_vcvars()
+    if vcv is not None:
+        # <install>/VC/Auxiliary/Build/vcvars64.bat -> <install>
+        root = vcv.parents[3]
+        cand = root / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "CMake" / "bin" / "cmake.exe"
+        if cand.exists():
+            return cand
+    for cand in (Path(r"C:\Program Files\CMake\bin\cmake.exe"),
+                 Path(r"C:\Program Files (x86)\CMake\bin\cmake.exe")):
+        if cand.exists():
+            return cand
+    return None
+
+
+def find_ninja() -> Path | None:
+    exe = shutil.which("ninja")
+    if exe:
+        return Path(exe)
+    vcv = find_vcvars()
+    if vcv is not None:
+        root = vcv.parents[3]
+        cand = root / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "Ninja" / "ninja.exe"
+        if cand.exists():
+            return cand
+    return None
+
+
+def ensure_server(args) -> Path:
+    srv = find_server()
+    if srv is not None and not args.rebuild:
+        return srv
+    if args.no_build:
+        raise SystemExit("llama-server not built and --no-build was given (run without it or build manually)")
+
+    cmake = find_cmake()
+    if cmake is None:
+        raise SystemExit("cmake not found - install CMake or Visual Studio Build Tools")
+
+    use_cuda = (not args.no_cuda) and (
+        shutil.which("nvcc") is not None or bool(os.environ.get("CUDA_PATH")))
+
+    print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
+    cfg = [str(cmake), "-S", str(ROOT), "-B", str(ROOT / "build"),
+           "-DCMAKE_BUILD_TYPE=Release",
+           "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
+           "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
+
+    if os.name == "nt":
+        vcv = find_vcvars()
+        if vcv is None:
+            raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
+        ninja = find_ninja()
+        if ninja is not None:
+            cfg += ["-G", "Ninja"]
+        cmdline = 'call "%s" >nul && %s && "%s" --build "%s" --target llama-server' % (
+            vcv, subprocess.list2cmdline(cfg), cmake, ROOT / "build")
+        r = subprocess.run(["cmd", "/c", cmdline])
+    else:
+        if shutil.which("ninja"):
+            cfg += ["-G", "Ninja"]
+        r = subprocess.run(cfg)
+        if r.returncode == 0:
+            r = subprocess.run([str(cmake), "--build", str(ROOT / "build"), "--target", "llama-server"])
+    if r.returncode != 0:
+        raise SystemExit("build of llama-server failed")
+    srv = find_server()
+    if srv is None:
+        raise SystemExit("build finished but llama-server was not found under build/bin")
+    print("[build] llama-server ready:", srv)
+    return srv
+
+
+# ----------------------------------------------------------------------------- model download

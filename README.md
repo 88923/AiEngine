@@ -39,6 +39,10 @@ text, set regard).
 Useful flags: `--no-gpu` (CPU), `--no-download`, `--no-build`, `--setup-only`,
 `--beta`, `--temp-k`, `--length`, `--state-file`.
 
+The launcher is a thin entry point; the implementation lives in
+`StartupCode/` (`app.py` orchestration, `build.py`, `model.py`, `tables.py`,
+`server.py`, `gui.py`, `spec.py`, `util.py`).
+
 ## Build (manual)
 
 ```sh
@@ -133,8 +137,15 @@ blended by the current emotions (`sum emotion[e] * vec[e] * steer_scale`) and
 applied to the context with `llama_set_adapter_cvec`, so the mood also shapes
 the model's internal computation, not only the logits.
 
-Build vectors with the restored `llama-cvector-generator` tool (needs the
-model and a few contrastive prompt files per emotion):
+Generate the vectors (needs a model; builds the contrastive prompt pairs per
+emotion from `data/lexicon.tsv` and drives `llama-cvector-generator`):
+
+```sh
+python scripts/build_steering.py --model models/<model>.gguf --ngl 99
+# -> steering/<emotion>.gguf for every emotion (use --emotions joy,sadness to limit)
+```
+
+Or call the tool directly:
 
 ```sh
 build/bin/llama-cvector-generator -m models/<model>.gguf \
