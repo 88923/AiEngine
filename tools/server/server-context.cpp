@@ -2734,6 +2734,31 @@ private:
         res->prompt          = slot.task->tokens.detokenize(ctx_tgt, true);
         res->response_fields = std::move(slot.task->params.response_fields);
 
+        // engine-level affect snapshot (emotions + chemicals + charge + temperature)
+        if (slot.smpl) {
+            llama_affect_state st;
+            if (common_sampler_affect_get_state(slot.smpl.get(), &st)) {
+                float charge = 0.0f;
+                for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                    charge += st.emotions[e];
+                }
+                charge = std::min(1.0f, charge / 4.0f);
+
+                json aff;
+                aff["charge"]            = charge;
+                aff["temperature_scale"] = std::max(0.25f, 1.0f + slot.task->params.sampling.affect_temp * charge);
+                aff["emotions"]          = json::object();
+                aff["chemicals"]         = json::object();
+                for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                    aff["emotions"][llama_affect_emotion_name(e)] = st.emotions[e];
+                }
+                for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+                    aff["chemicals"][llama_affect_chemical_name(c)] = st.chemicals[c];
+                }
+                res->meta_affect = std::move(aff);
+            }
+        }
+
         res->truncated             = slot.truncated;
         res->n_decoded             = slot.stats.n_gen;
         res->n_prompt_tokens       = slot.task->n_tokens();

@@ -91,8 +91,10 @@ extern const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT];
 // affect context attached to the sampler
 struct llama_affect {
     struct llama_affect_state state;
-    int64_t t_last_us;
-    int32_t self_source; // source used for accepted tokens (THOUGHT / OUTPUT)
+    int64_t  t_last_us;
+    int32_t  self_source; // source used for accepted tokens (THOUGHT / OUTPUT)
+    float    adaptation[LLAMA_AFFECT_N_EMOTIONS]; // habituation per emotion (0..1)
+    uint32_t rng_state; // moodiness noise
 };
 
 void llama_affect_init(struct llama_affect * a, int64_t now_us, int32_t self_source);

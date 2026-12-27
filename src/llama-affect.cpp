@@ -184,11 +184,31 @@ static inline float llama_affect_dev(const struct llama_affect * a, int chem) {
 void llama_affect_reset(struct llama_affect * a) {
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
         a->state.emotions[e] = 0.0f;
+        a->adaptation[e] = 0.0f;
     }
     for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
         a->state.chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
     }
     a->t_last_us = 0;
+    if (a->rng_state == 0) {
+        a->rng_state = 0x9e3779b9u;
+    }
+}
+
+// xorshift rng -> gaussian-ish noise in [-1, 1]
+static float llama_affect_noise(uint32_t * state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    const float u1 = (float) (x & 0xffff) / 65535.0f - 1.0f;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    const float u2 = (float) (x & 0xffff) / 65535.0f - 1.0f;
+    return 0.5f * (u1 + u2);
 }
 
 void llama_affect_init(struct llama_affect * a, int64_t now_us, int32_t self_source) {
@@ -221,6 +241,19 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
         const float k = powf(0.5f, dt / (LLAMA_AFFECT_EMOTIONS[e].half_life * hl_mod));
         a->state.emotions[e] *= k;
+        // habituation fades, so a repeated stimulus eventually feels again
+        a->adaptation[e] *= powf(0.5f, dt / 120.0f);
+    }
+
+    // moodiness: the more charged, the more the state drifts on its own
+    {
+        const float q = llama_affect_charge(a);
+        if (q > 0.0f) {
+            const float amp = 0.02f * q;
+            for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + amp * llama_affect_noise(&a->rng_state));
+            }
+        }
     }
 
     // chemicals decay towards their baseline
@@ -259,7 +292,10 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
 
     float delta[LLAMA_AFFECT_N_EMOTIONS];
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-        delta[e] = llama_affect_clamp01(stimulus[e]) * g * sensitivity;
+        const float raw = llama_affect_clamp01(stimulus[e]) * g * sensitivity;
+        // habituation: repeated exposure to the same stimulus gives a smaller reaction
+        delta[e] = raw / (1.0f + 2.0f * a->adaptation[e]);
+        a->adaptation[e] = llama_affect_clamp01(a->adaptation[e] + 0.15f * raw);
         a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + delta[e]);
     }
 

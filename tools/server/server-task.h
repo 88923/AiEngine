@@ -444,6 +444,8 @@ struct server_task_result_cmpl_final : server_task_result {
     std::vector<completion_token_output> probs_output;
     std::vector<std::string>  response_fields;
 
+    json meta_affect; // engine-level affect snapshot (emotions, chemicals, charge, temperature)
+
     task_params generation_params;
 
     // response formatting

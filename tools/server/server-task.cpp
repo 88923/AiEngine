@@ -409,6 +409,9 @@ json server_task_result_cmpl_final::to_json_oaicompat() {
     if (stats.is_set()) {
         res["timings"] = stats.to_json();
     }
+    if (!meta_affect.is_null()) {
+        res["meta"] = json{{"affect", meta_affect}};
+    }
 
     return res;
 }
@@ -456,6 +459,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat() {
     }
     if (stats.is_set()) {
         res["timings"] = stats.to_json();
+    }
+    if (!meta_affect.is_null()) {
+        res["meta"] = json{{"affect", meta_affect}};
     }
 
     return res;
