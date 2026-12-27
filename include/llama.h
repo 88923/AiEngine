@@ -1623,6 +1623,12 @@ extern "C" {
     /// @details Fill the default affect state: emotions 0, chemicals at their baseline.
     LLAMA_API void llama_affect_state_default(struct llama_affect_state * state);
 
+    /// @details Appraise raw text into an affect state through the token affect table
+    /// (the same stimulus path the sampler uses). Returns false on bad input.
+    LLAMA_API bool llama_affect_state_appraise_text(struct llama_affect_state * state,
+            const struct llama_vocab * vocab, const uint16_t * token_affect,
+            const char * text, int32_t source, float gain);
+
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 

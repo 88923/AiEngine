@@ -1154,6 +1154,7 @@ public:
     llama_affect_state affect_state     = {};
     bool               affect_has_state = false;
     std::string        affect_state_path;
+    std::vector<uint16_t> affect_table; // [n_vocab * LLAMA_AFFECT_N_EMOTIONS] fp16 stimulus table (optional)
 
     static json affect_state_to_json(const llama_affect_state & st) {
         json j;
@@ -1422,6 +1423,27 @@ private:
         params_base = params;
         affect_state_path = params_base.sampling.affect_state_path;
         affect_state_load_file();
+        affect_table.clear();
+        if (!params_base.sampling.affect_table.empty() && vocab != nullptr) {
+            const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+            std::ifstream f(params_base.sampling.affect_table, std::ios::binary | std::ios::ate);
+            if (f) {
+                const std::streamsize n_bytes = f.tellg();
+                f.seekg(0, std::ios::beg);
+                const size_t n_expected = (size_t) n_vocab * LLAMA_AFFECT_N_EMOTIONS;
+                if (n_bytes == (std::streamsize) (n_expected * sizeof(uint16_t))) {
+                    affect_table.resize(n_expected);
+                    if (f.read(reinterpret_cast<char *>(affect_table.data()), n_bytes)) {
+                        SRV_INF("affect: loaded token table %s (%d x %d)\n", params_base.sampling.affect_table.c_str(), n_vocab, LLAMA_AFFECT_N_EMOTIONS);
+                    } else {
+                        affect_table.clear();
+                    }
+                } else {
+                    SRV_WRN("affect: table %s size mismatch (got %lld, expected %zu)\n", params_base.sampling.affect_table.c_str(),
+                            (long long) n_bytes, n_expected * sizeof(uint16_t));
+                }
+            }
+        }
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
@@ -7123,6 +7145,44 @@ void server_routes::init_routes() {
 
         if (action == "reset") {
             llama_affect_state_default(&st);
+        } else if (action == "inject_text" || action == "appraise") {
+            // appraise raw text through the token affect table (source defaults to CLASSIFIER)
+            const std::string text = json_value(body, "text", std::string(""));
+            const int32_t source   = (int32_t) json_value(body, "source", (int) LLAMA_AFFECT_SOURCE_CLASSIFIER);
+            const float   gain     = json_value(body, "gain", params.sampling.affect_gain);
+
+            if (text.empty()) {
+                res->error(format_error_response("inject_text needs a non-empty \"text\"", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            if (ctx_server.affect_table.empty()) {
+                res->error(format_error_response("no affect table loaded; start the server with --affect-table", ERROR_TYPE_NOT_SUPPORTED));
+                return res;
+            }
+
+            const bool ok = llama_affect_state_appraise_text(&st, ctx_server.vocab, ctx_server.affect_table.data(),
+                    text.c_str(), source, gain);
+            if (!ok) {
+                res->error(format_error_response("text appraisal failed", ERROR_TYPE_SERVER));
+                return res;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+                ctx_server.affect_state = st;
+                ctx_server.affect_has_state = true;
+            }
+
+            // persist + reply with the state
+            json out;
+            out["success"] = true;
+            out["emotions"] = json::object();
+            for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                out["emotions"][llama_affect_emotion_name(e)] = st.emotions[e];
+            }
+            ctx_server.affect_state_save_file(st);
+            res->ok(out);
+            return res;
         } else if (action == "set" || action == "inject_emotion" || action == "inject_chemical") {
             const bool inject = action != "set";
             const auto apply_obj = [&](const json & obj, float * dst, int n, const char * (*name_fn)(int32_t)) {

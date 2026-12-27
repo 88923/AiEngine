@@ -1,7 +1,12 @@
 #include "llama-affect.h"
 
+#include "ggml.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 // Default tables. All values are editable; data/emotions.tsv is the readable copy.
 // Times are in seconds.
@@ -361,4 +366,47 @@ void llama_affect_state_default(struct llama_affect_state * state) {
         state->chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
         state->baselines[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
     }
+}
+
+bool llama_affect_state_appraise_text(struct llama_affect_state * state,
+        const struct llama_vocab * vocab, const uint16_t * token_affect,
+        const char * text, int32_t source, float gain) {
+    if (state == nullptr || vocab == nullptr || token_affect == nullptr || text == nullptr) {
+        return false;
+    }
+
+    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+
+    std::vector<llama_token> toks(32);
+    int n = llama_tokenize(vocab, text, (int32_t) strlen(text), toks.data(), (int32_t) toks.size(), false, true);
+    if (n < 0) {
+        toks.resize(-n);
+        n = llama_tokenize(vocab, text, (int32_t) strlen(text), toks.data(), (int32_t) toks.size(), false, true);
+    }
+    if (n <= 0) {
+        return true;
+    }
+
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+
+    struct llama_affect a = {};
+    llama_affect_init(&a, now_us, LLAMA_AFFECT_SOURCE_OUTPUT);
+    a.state = *state;
+
+    float stimulus[LLAMA_AFFECT_N_EMOTIONS];
+    for (int i = 0; i < n; ++i) {
+        const llama_token t = toks[i];
+        if (t < 0 || t >= n_vocab) {
+            continue;
+        }
+        const uint16_t * row = &token_affect[(size_t) t * LLAMA_AFFECT_N_EMOTIONS];
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            stimulus[e] = ggml_fp16_to_fp32(row[e]);
+        }
+        llama_affect_observe(&a, stimulus, source, gain);
+    }
+
+    *state = a.state;
+    return true;
 }

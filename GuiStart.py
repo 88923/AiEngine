@@ -577,6 +577,8 @@ def main() -> int:
     ap.add_argument("--temp-k", type=float, default=0.5, help="affect temperature modulation")
     ap.add_argument("--gain", type=float, default=1.0, help="affect stimulus gain")
     ap.add_argument("--clamp", type=float, default=1.5, help="affect max abs logit bias")
+    ap.add_argument("--length", type=float, default=2.0, help="affect emotion -> length control (EOS bias strength, 0 = off)")
+    ap.add_argument("--state-file", default="data/affect_state.json", help="persist affect state here between runs ('' = off)")
     ap.add_argument("--table", help="affect table .bin (default: next to the model)")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-start-server", action="store_true", help="connect to an already running llama-server")
@@ -612,6 +614,10 @@ def main() -> int:
         if args.beta != 0.0:
             cmd += ["--affect-beta", str(args.beta), "--affect-temp", str(args.temp_k),
                     "--affect-gain", str(args.gain), "--affect-clamp", str(args.clamp)]
+            if args.length:
+                cmd += ["--affect-length", str(args.length)]
+            if args.state_file:
+                cmd += ["--affect-state", args.state_file]
             if table:
                 cmd += ["--affect-table", str(table)]
         print("starting:", " ".join(cmd))
