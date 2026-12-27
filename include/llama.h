@@ -1666,6 +1666,22 @@ extern "C" {
     /// @details Name of an intent index from llama_affect_classify_intent().
     LLAMA_API const char * llama_affect_intent_name(int32_t intent);
 
+    /// @details Phase 6.2: emotion -> attention salience. The stimulus of every token in the cache
+    /// is projected on the current emotions and added to the attention mask, so the model attends
+    /// more to the tokens that match its mood (an angry model lingers on hostile words).
+    struct llama_affect_attn_params {
+        float alpha;                    // bias strength, 0.0 = disabled
+        float tau;                      // recency decay in tokens (<= 0.0 = flat, no recency)
+        float max_bias;                 // clamp of the bias (<= 0.0 = no clamp)
+        const float * emotions;         // [LLAMA_AFFECT_N_EMOTIONS], 0..1; NULL = no bias
+        const uint16_t * token_affect;  // [n_vocab * LLAMA_AFFECT_N_EMOTIONS] fp16, the affect table
+        int32_t n_vocab;                // vocabulary size of token_affect
+    };
+
+    /// @details Set the affect attention bias of a context (see llama_affect_attn_params).
+    /// Pass params == NULL or alpha == 0.0f to disable it. The token table must outlive the context.
+    LLAMA_API void llama_set_affect_attn(struct llama_context * ctx, const struct llama_affect_attn_params * params);
+
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 

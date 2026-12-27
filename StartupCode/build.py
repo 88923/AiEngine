@@ -1,3 +1,5 @@
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see StartupCode/LICENSE. Do not redistribute.
 """Automatic build of llama-server (MSVC + CMake + Ninja, CUDA when available)."""
 
 import os
@@ -11,6 +13,15 @@ from .spec import ROOT
 def find_server() -> Path | None:
     for rel in ("build/bin/llama-server.exe", "build/bin/llama-server",
                 "build/bin/Release/llama-server.exe"):
+        p = ROOT / rel
+        if p.exists():
+            return p
+    return None
+
+
+def find_cvector_generator() -> Path | None:
+    # needed for the probe direction vectors (scripts/build_directions.py)
+    for rel in ("build/bin/llama-cvector-generator.exe", "build/bin/llama-cvector-generator"):
         p = ROOT / rel
         if p.exists():
             return p
@@ -117,10 +128,12 @@ def ensure_server(args) -> Path:
             print("[build] --rebuild: rebuilding llama-server")
         elif args.no_build:
             return srv
-        elif not server_is_stale(srv):
+        elif not server_is_stale(srv) and find_cvector_generator() is not None:
             return srv
-        else:
+        elif server_is_stale(srv):
             print("[build] sources changed since %s - incremental rebuild" % srv.name)
+        else:
+            print("[build] llama-cvector-generator missing - incremental build")
     if args.no_build:
         raise SystemExit("llama-server not built and --no-build was given (run without it or build manually)")
 
@@ -142,10 +155,10 @@ def ensure_server(args) -> Path:
     if configured:
         # incremental: ninja re-runs cmake itself when a CMakeLists changed
         print("[build] incremental build ...")
-        cmdline = '"%s" --build "%s" --target llama-server' % (cmake, build_dir)
+        cmdline = '"%s" --build "%s" --target llama-server llama-cvector-generator' % (cmake, build_dir)
     else:
         print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
-        cmdline = '"%s" && "%s" --build "%s" --target llama-server' % (
+        cmdline = '"%s" && "%s" --build "%s" --target llama-server llama-cvector-generator' % (
             subprocess.list2cmdline(cfg), cmake, build_dir)
 
     if os.name == "nt":
@@ -154,7 +167,7 @@ def ensure_server(args) -> Path:
             raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
         if not configured and find_ninja() is not None:
             cfg += ["-G", "Ninja"]
-            cmdline = '"%s" && "%s" --build "%s" --target llama-server' % (
+            cmdline = '"%s" && "%s" --build "%s" --target llama-server llama-cvector-generator' % (
                 subprocess.list2cmdline(cfg), cmake, build_dir)
         r = subprocess.run(["cmd", "/c", 'call "%s" >nul && %s' % (vcv, cmdline)])
     else:
@@ -164,7 +177,7 @@ def ensure_server(args) -> Path:
             r = subprocess.run(cfg)
             cmdline = None
         if cmdline is not None:
-            r = subprocess.run([str(cmake), "--build", str(build_dir), "--target", "llama-server"])
+            r = subprocess.run([str(cmake), "--build", str(build_dir), "--target", "llama-server", "llama-cvector-generator"])
     if r.returncode != 0:
         raise SystemExit("build of llama-server failed")
     srv = find_server()

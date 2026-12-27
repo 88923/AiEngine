@@ -233,6 +233,9 @@ llama_context::llama_context(
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.pooling_type      = params.pooling_type;
 
+    // affect -> attention bias (phase 6.2): the KQ mask fill reads this struct
+    cparams.affect_attn = &affect_attn;
+
     cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
     cparams.rope_freq_base   = params.rope_freq_base  == 0.0f ? hparams.rope_freq_base_train  : params.rope_freq_base;
     cparams.rope_freq_scale  = params.rope_freq_scale == 0.0f ? hparams.rope_freq_scale_train : params.rope_freq_scale;
@@ -1910,6 +1913,65 @@ void llama_context::set_embeddings_layer_inp_dev(bool value) {
     layer_inp_dev_alloc();
 }
 
+void llama_context::set_affect_attn(const llama_affect_attn_params * params) {
+    affect_attn.alpha = 0.0f;
+
+    if (params == nullptr || params->alpha <= 0.0f || params->emotions == nullptr ||
+            params->token_affect == nullptr || params->n_vocab <= 0) {
+        affect_attn.salience = affect_attn_salience.empty() ? nullptr : affect_attn_salience.data();
+        affect_attn.n_pos    = (int32_t) affect_attn_salience.size();
+        return;
+    }
+
+    const int32_t n_pos = (int32_t) cparams.n_ctx + 1;
+    if ((int32_t) affect_attn_salience.size() != n_pos) {
+        affect_attn_salience.assign(n_pos, 0.0f);
+    }
+
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        affect_attn_emotions[e] = std::max(0.0f, std::min(1.0f, params->emotions[e]));
+    }
+
+    affect_attn_table   = params->token_affect;
+    affect_attn_n_vocab = params->n_vocab;
+
+    affect_attn.salience = affect_attn_salience.data();
+    affect_attn.n_pos    = n_pos;
+    affect_attn.alpha    = params->alpha;
+    affect_attn.tau      = params->tau;
+    affect_attn.max_bias = params->max_bias;
+}
+
+// fill the salience of the tokens of this ubatch: salience = dot(emotions, stimulus row), 0..1
+void llama_context::affect_attn_update(const llama_ubatch & ubatch) {
+    if (affect_attn.alpha <= 0.0f || affect_attn_table == nullptr || affect_attn_salience.empty()) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
+        const llama_pos pos = ubatch.pos[i];
+        if (pos < 0 || (size_t) pos >= affect_attn_salience.size()) {
+            continue;
+        }
+        if (ubatch.token == nullptr) {
+            continue;
+        }
+        const llama_token t = ubatch.token[i];
+        if (t < 0 || t >= affect_attn_n_vocab) {
+            continue;
+        }
+        const uint16_t * row = affect_attn_table + (size_t) t * LLAMA_AFFECT_N_EMOTIONS;
+        float s = 0.0f;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            if (affect_attn_emotions[e] > 0.0f) {
+                s += affect_attn_emotions[e] * ggml_fp16_to_fp32(row[e]);
+            }
+        }
+        // a few saturated emotions already mean a very loaded token -> saturate at 1
+        affect_attn_salience[(size_t) pos] = std::min(1.0f, s / 2.0f);
+    }
+}
+
 bool llama_context::supports_embd_row() const {
     // the DFlash/DSpark decoder graphs read the device buffer
     if (model.arch != LLM_ARCH_DFLASH) {
@@ -2340,6 +2402,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     // set the input data for the input tensors
     {
         //const auto t_start_us = ggml_time_us();
+
+        // affect -> attention bias: the salience of the tokens of this ubatch must be in place
+        // before the KQ masks are filled
+        affect_attn_update(ubatch);
 
         // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
         // the previous graph may still read the device input
@@ -5358,6 +5424,10 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
 
 void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
+}
+
+void llama_set_affect_attn(struct llama_context * ctx, const struct llama_affect_attn_params * params) {
+    ctx->set_affect_attn(params);
 }
 
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {

@@ -1842,7 +1842,33 @@ struct args_set_input_attn_mask {
 
     // every token of a sequence reuses the mask row of the first one (dspark draft blocks)
     bool block_uniform;
+
+    // phase 6.2: affect -> attention bias, added to every kept cell
+    const llama_affect_attn * affect_attn;
 };
+
+// the bias of a key token at p_key for a query at p_query: alpha * salience * recency, clamped
+static inline float llama_affect_attn_bias(const llama_affect_attn & aff, llama_pos p_key, llama_pos p_query) {
+    if (aff.alpha == 0.0f || aff.salience == nullptr || p_key < 0 || p_key >= aff.n_pos) {
+        return 0.0f;
+    }
+    const float s = aff.salience[p_key];
+    if (s <= 0.0f) {
+        return 0.0f;
+    }
+    float w = 1.0f;
+    if (aff.tau > 0.0f) {
+        const llama_pos dist = p_query - p_key;
+        if (dist > 0) {
+            w = expf(-(float) dist / aff.tau);
+        }
+    }
+    float b = aff.alpha * s * w;
+    if (aff.max_bias > 0.0f) {
+        b = std::min(b, aff.max_bias);
+    }
+    return b;
+}
 
 template<typename T, bool causal, bool swa, bool is_2d, bool alibi>
 static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * data) {
@@ -1863,6 +1889,9 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
 
     const T mask_keep = llama_cast<T>(0.0f);
     const T mask_drop = llama_cast<T>(-INFINITY);
+
+    // the affect bias depends on the query position when a recency decay is set: no row reuse then
+    const bool affect_row_dep = args.affect_attn != nullptr && args.affect_attn->alpha > 0.0f && args.affect_attn->tau > 0.0f;
 
     // the min position in the batch for each sequence
     llama_pos seq_pos_min[LLAMA_MAX_SEQ];
@@ -1915,7 +1944,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
 
             auto & idxs = seq_idxs[seq_id];
 
-            if (!alibi) {
+            if (!alibi && !affect_row_dep) {
                 if (seq_srct.find(seq_id) != seq_srct.end()) {
                     const uint32_t srct = seq_srct[seq_id];
 
@@ -1937,7 +1966,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
                 uint32_t c = jj;
 
                 // we have an exiting mask for this sequence -> update just seq_idxs
-                if (!alibi) {
+                if (!alibi && !affect_row_dep) {
                     if (prev) {
                         if (jj >= idxs.size()) {
                             break;
@@ -1961,7 +1990,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
 
                 p0 = cells.pos_get(j);
 
-                if (!alibi) {
+                if (!alibi && !affect_row_dep) {
                     if (!prev) {
                         // record all cells for which: p0 >= seq_pos_min[seq_id] - n_swa - 32
                         if (p0 + (int32_t) (n_swa + 32) >= seq_pos_min[seq_id]) {
@@ -2000,7 +2029,11 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
                 if (alibi) {
                     data[idst + c] = llama_cast<T>(static_cast<float>(-std::abs(p0 - p1)));
                 } else {
-                    data[idst + c] = mask_keep;
+                    float v = 0.0f;
+                    if (args.affect_attn != nullptr) {
+                        v = llama_affect_attn_bias(*args.affect_attn, p0, p1);
+                    }
+                    data[idst + c] = v == 0.0f ? mask_keep : llama_cast<T>(v);
                 }
 
                 continue;
@@ -2050,7 +2083,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
     }
 }
 
-void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
+void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn, const llama_affect_attn * affect_attn) const {
     // fill the cell rows of each slice
     if (attn_mask.rows && attn_mask.rows->buffer) {
         GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.rows->buffer));
@@ -2109,6 +2142,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             /*.n_tps            =*/ n_tps,
             /*.rows             =*/ rows,
             /*.block_uniform    =*/ attn_mask.block_uniform,
+            /*.affect_attn      =*/ affect_attn,
         };
 
         if (dst->type == GGML_TYPE_F16) {
@@ -3410,8 +3444,8 @@ void llama_kv_cache_context::set_input_v_idxs(ggml_tensor * dst, const llama_uba
     kv->set_input_v_idxs(dst, ubatch, sinfos[i_cur]);
 }
 
-void llama_kv_cache_context::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
-    kv->set_input_attn_mask(attn_mask, ubatch, causal_attn);
+void llama_kv_cache_context::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn, const llama_affect_attn * affect_attn) const {
+    kv->set_input_attn_mask(attn_mask, ubatch, causal_attn, affect_attn);
 }
 
 void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const {

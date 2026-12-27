@@ -8,6 +8,15 @@
 
 #define LLAMA_MAX_SEQ 256
 
+// Phase 6.2: emotion -> attention bias. Owned by llama_context, read when the KQ masks are filled.
+struct llama_affect_attn {
+    const float * salience = nullptr; // [n_pos] per cached token position, 0..1
+    int32_t       n_pos    = 0;
+    float         alpha    = 0.0f;    // bias strength (0 = off)
+    float         tau      = 0.0f;    // recency decay in tokens (<= 0 = flat)
+    float         max_bias = 1.5f;    // clamp (<= 0 = no clamp)
+};
+
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
     uint32_t n_ctx_seq;       // context for a single sequence
@@ -85,4 +94,7 @@ struct llama_cparams {
 
     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
     llama_context * ctx_state_src;
+
+    // affect -> attention bias, see llama_set_affect_attn()
+    const llama_affect_attn * affect_attn = nullptr;
 };

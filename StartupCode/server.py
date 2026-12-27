@@ -1,3 +1,5 @@
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see StartupCode/LICENSE. Do not redistribute.
 """Starting llama-server and waiting for it to become healthy."""
 
 import subprocess

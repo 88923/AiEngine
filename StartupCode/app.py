@@ -1,3 +1,5 @@
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see StartupCode/LICENSE. Do not redistribute.
 """GuiStart logic: parse args, build/download, start the server, serve the GUI."""
 
 import argparse
@@ -14,6 +16,7 @@ from .spec import ROOT, HF_DEFAULT_REPO
 from .build import ensure_server
 from .model import ensure_model
 from .tables import ensure_table
+from .assets import ensure_priming, ensure_directions
 from .server import wait_health
 from .gui import Handler
 
@@ -39,9 +42,12 @@ def main() -> int:
     ap.add_argument("--length", type=float, default=2.0, help="affect emotion -> length control (EOS bias strength, 0 = off)")
     ap.add_argument("--state-file", default="data/affect_state.json", help="persist affect state here between runs ('' = off)")
     ap.add_argument("--table", help="affect table .bin (default: next to the model)")
-    ap.add_argument("--steer-dir", default="steering", help="directory with per-emotion steering vectors ('' = off)")
-    ap.add_argument("--steer-scale", type=float, default=0.5, help="forward-pass steering scale (0 = off)")
-    ap.add_argument("--probe", type=float, default=0.0, help="hidden-state probe readout strength (0 = off, needs the steering vectors)")
+    ap.add_argument("--dirs", default="directions", help="directory with per-emotion direction vectors ('' = off)")
+    ap.add_argument("--probe", type=float, default=3.0, help="hidden-state probe readout strength (0 = off, builds the direction vectors on demand)")
+    ap.add_argument("--attn", type=float, default=0.5, help="emotion -> attention salience bias strength (0 = off)")
+    ap.add_argument("--attn-tau", type=float, default=0.0, help="recency decay of the attention bias in tokens (0 = flat)")
+    ap.add_argument("--prime", type=int, default=48, help="KV priming prefix token budget (0 = off)")
+    ap.add_argument("--prime-dir", default="data/priming", help="directory with per-emotion priming texts")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-start-server", action="store_true", help="connect to an already running llama-server")
     ap.add_argument("--no-build", action="store_true", help="never build llama-server")
@@ -81,8 +87,13 @@ def main() -> int:
         server_exe = Path(args.server) if args.server else ensure_server(args)
         model = ensure_model(args)
         table = ensure_table(model, args)
+        # priming exemplars are plain data, written when missing
+        if args.prime > 0:
+            ensure_priming(args.prime_dir)
+        # the probe needs the per-emotion direction vectors; build them on demand
+        dirs = ensure_directions(model, args)
         if args.setup_only:
-            print("[setup] done: server=%s model=%s table=%s" % (server_exe, model, table))
+            print("[setup] done: server=%s model=%s table=%s dirs=%s" % (server_exe, model, table, dirs))
             return 0
 
         cmd = [str(server_exe), "-m", str(model),
@@ -98,11 +109,15 @@ def main() -> int:
                 cmd += ["--affect-state", args.state_file]
             if table:
                 cmd += ["--affect-table", str(table)]
-            steer_dir = ROOT / args.steer_dir
-            if args.steer_dir and steer_dir.is_dir() and any(steer_dir.glob("*.gguf")):
-                cmd += ["--affect-steer", str(steer_dir), "--affect-steer-scale", str(args.steer_scale)]
-                if args.probe:
-                    cmd += ["--affect-probe", str(args.probe)]
+            dirs_dir = ROOT / args.dirs
+            if args.dirs and args.probe > 0.0 and dirs_dir.is_dir() and any(dirs_dir.glob("*.gguf")):
+                cmd += ["--affect-dirs", str(dirs_dir), "--affect-probe", str(args.probe)]
+            if args.attn > 0.0 and table:
+                cmd += ["--affect-attn", str(args.attn)]
+                if args.attn_tau > 0.0:
+                    cmd += ["--affect-attn-tau", str(args.attn_tau)]
+            if args.prime > 0 and args.prime_dir and (ROOT / args.prime_dir).is_dir():
+                cmd += ["--affect-prime", str(args.prime), "--affect-prime-dir", str(ROOT / args.prime_dir)]
         print("starting:", " ".join(cmd))
         proc = subprocess.Popen(cmd)
         wait_health(server_url, proc)

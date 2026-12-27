@@ -129,6 +129,9 @@ struct llama_context {
     void set_embeddings_layer_inp_dev(bool value);
     bool set_embeddings_layer_inp_attn(bool value);
 
+    // affect -> attention bias (phase 6.2)
+    void set_affect_attn(const struct llama_affect_attn_params * params);
+
     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
     bool supports_embd_row() const;
 
@@ -393,6 +396,17 @@ private:
     // populated when cparams.output_layer_inp[il] is true
     std::vector<buffer_view<float>> embd_layer_inp;
     std::vector<int32_t> embd_batch_idxs; // extracted index -> original batch index
+
+    // phase 6.2: affect -> attention bias. `affect_attn` is referenced by cparams and read back
+    // from the KQ mask fill; the salience of a token is the dot product of its stimulus row with
+    // the current emotions, kept per position.
+    llama_affect_attn    affect_attn;
+    std::vector<float>   affect_attn_salience;
+    float                affect_attn_emotions[LLAMA_AFFECT_N_EMOTIONS] = {};
+    const uint16_t     * affect_attn_table = nullptr;
+    int32_t              affect_attn_n_vocab = 0;
+
+    void affect_attn_update(const llama_ubatch & ubatch);
 
     struct sampling_info {
         // !samplers.empty() to check if any samplers are active

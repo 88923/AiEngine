@@ -713,6 +713,21 @@ void server_tokens::insert(const llama_tokens & inp_tokens) {
     tokens.insert(tokens.end(), inp_tokens.begin(), inp_tokens.end());
 }
 
+void server_tokens::prepend(const llama_tokens & inp_tokens) {
+    if (inp_tokens.empty()) {
+        return;
+    }
+    const size_t n = inp_tokens.size();
+    tokens.insert(tokens.begin(), inp_tokens.begin(), inp_tokens.end());
+    if (has_mtmd && !map_idx_to_media.empty()) {
+        std::map<size_t, mtmd::input_chunk_ptr> shifted;
+        for (auto & kv : map_idx_to_media) {
+            shifted[kv.first + n] = std::move(kv.second);
+        }
+        map_idx_to_media = std::move(shifted);
+    }
+}
+
 const llama_tokens & server_tokens::get_tokens() const {
     GGML_ASSERT(!has_mtmd);
     return tokens;

@@ -276,10 +276,16 @@ struct common_params_sampling {
     bool    affect_update            = true;   // update the state from accepted tokens
     std::string affect_table;                  // path to the token affect table (float16 [n_vocab * 21])
     std::string affect_state_path;             // optional: persist the affect state between server runs
-    std::string affect_steer_dir;              // optional: directory with per-emotion control vectors (<emotion>.gguf)
-    float   affect_steer_scale       = 0.5f;   // forward-pass steering scale (0.0 = disabled)
+    std::string affect_dirs;                   // optional: directory with per-emotion direction vectors (<emotion>.gguf), used by the probe
     float   affect_probe             = 0.0f;   // hidden-state probe readout strength (0.0 = disabled)
     int32_t affect_probe_layer       = -1;     // probe layer (-1 = two thirds of the depth)
+    float   affect_attn              = 0.0f;   // emotion -> attention salience bias strength (0.0 = disabled)
+    float   affect_attn_tau          = 0.0f;   // recency decay of the attention bias in tokens (<= 0.0 = flat)
+    float   affect_attn_max          = 1.5f;   // clamp of the attention bias (<= 0.0 = no clamp)
+    std::string affect_prime_dir;              // directory with per-emotion priming texts (<emotion>.txt)
+    int32_t affect_prime_budget      = 0;      // token budget of the KV priming prefix (0 = disabled)
+    float   affect_prime_threshold   = 0.25f;  // minimum emotion value to prime
+    int32_t affect_prime_top         = 2;      // how many emotions to prime with
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

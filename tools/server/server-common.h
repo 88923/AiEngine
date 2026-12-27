@@ -242,6 +242,9 @@ public:
     // for compatibility with context shift and prompt truncation
     void insert(const llama_tokens & inp_tokens);
 
+    // prepend tokens before the current ones (affect priming prefix); media chunks are shifted
+    void prepend(const llama_tokens & inp_tokens);
+
     // for compatibility with speculative decoding, ctx shift
     const llama_tokens & get_tokens() const;
 

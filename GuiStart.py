@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see StartupCode/LICENSE. Do not redistribute.
 """GuiStart.py - one-command entry point for AiEngine.
 
 Builds llama-server when missing, downloads a model when ./models is empty,

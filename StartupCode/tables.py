@@ -1,3 +1,5 @@
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see StartupCode/LICENSE. Do not redistribute.
 """Affect table discovery and build."""
 
 import subprocess

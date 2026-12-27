@@ -56,8 +56,14 @@ Every profile in `models.yaml` points at an uncensored (abliterated) build:
 | `deepseek-v4.1-flash` (server class) | `AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF` |
 
 Useful flags: `--no-gpu` (CPU), `--no-download`, `--no-build`, `--setup-only`,
-`--beta`, `--temp-k`, `--length`, `--state-file`, `--steer-dir`,
-`--steer-scale`, `--probe`.
+`--beta`, `--temp-k`, `--length`, `--state-file`, `--attn`, `--attn-tau`,
+`--prime`, `--probe`, `--dirs`.
+
+Everything it needs is built on demand: `llama-server` + `llama-cvector-generator`
+(only when the binary is missing or older than the sources), the affect table,
+the priming exemplars (`data/priming/*.txt`) and the per-emotion direction
+vectors for the probe (`directions/<emotion>.gguf`, built with the
+cvector-generator the first time `--probe` is on).
 
 The launcher is a thin entry point; the implementation lives in
 `StartupCode/` (`app.py` orchestration, `build.py`, `model.py`, `tables.py`,
@@ -149,7 +155,7 @@ chemical reference tables are in `data/emotions.tsv`.
 python scripts/build_affect_table.py --model models/<model>.gguf --out models/<model>.affect.bin
 ```
 
-Writes float16 `[n_vocab * 21]` (42 bytes per token).
+Writes float16 `[n_vocab * 21]` (42 bytes per token), it is done automaticly normally.
 
 ## Running with affect
 
@@ -187,28 +193,54 @@ family, pets, likes, dislikes, temperament traits). Regenerate with
   into `data/affect_state.json` when the state file is new), so the person's
   cheerfulness / anxiety / warmth matches the emotions.
 
-## Forward-pass steering (Phase 4)
+## Phase 6: deeper engine effects
 
-`--affect-steer DIR` loads per-emotion control vectors named `<emotion>.gguf`
-(e.g. `joy.gguf`, `sadness.gguf`) from `DIR`. At request start the vectors are
-blended by the current emotions (`sum emotion[e] * vec[e] * steer_scale`) and
-applied to the context with `llama_set_adapter_cvec`, so the mood also shapes
-the model's internal computation, not only the logits.
+All of these read the same affect state, none of them adds prompt text.
 
-Generate the vectors (needs a model; builds the contrastive prompt pairs per
-emotion from `data/lexicon.tsv` and drives `llama-cvector-generator`):
+### 6.1 Probe readout (closed loop)
+
+`--affect-probe SCALE` (needs `--affect-dirs DIR`) reads the residual stream at
+`--affect-probe-layer N` (default: two thirds of the depth) for every generated
+token, projects it on the per-emotion direction vectors (cosine alignment) and
+feeds the result back into the state as `SELF_APPRAISE` (0.30). The model's own
+representation moves its mood, which moves its logits.
+
+Build the per-emotion direction vectors (needs a model; the script writes the
+contrastive prompt pairs from `data/lexicon.tsv` and drives
+`llama-cvector-generator`):
 
 ```sh
-python scripts/build_steering.py --model models/<model>.gguf --ngl 99
+python scripts/build_directions.py --model models/<model>.gguf --ngl 99
 # -> steering/<emotion>.gguf for every emotion (use --emotions joy,sadness to limit)
 ```
 
-Or call the tool directly:
+### 6.2 Emotion-weighted attention
 
-```sh
-build/bin/llama-cvector-generator -m models/<model>.gguf \
-    -o steering/joy.gguf --positive-file joy_pos.txt --negative-file joy_neg.txt
-```
+`--affect-attn ALPHA` (default off, GuiStart passes 0.5) adds a bias to the
+attention logits: every cached token gets a salience
+`s = dot(emotions, stimulus[token])` (0..1), and attention to it is raised by
+`ALPHA * s` before the softmax (`--affect-attn-tau N` adds a recency decay in
+tokens, `--affect-attn-max N` clamps the bias, default 1.5). An angry model
+lingers on hostile words, an affectionate one on warm words. Implemented in the
+KQ-mask fill (`llama-kv-cache.cpp`) so it works for the standard attention path
+of all architectures in this fork (the DeepSeek V4 sparse-attention mask has its
+own fill and is not covered).
+
+### 6.3 KV priming (hidden prefix)
+
+`--affect-prime N` prepends up to `N` tokens of per-emotion exemplar text
+(`data/priming/<emotion>.txt`, `--affect-prime-dir`, top `--affect-prime-top`
+emotions above `--affect-prime-threshold`) to the prompt, so the model starts
+the turn already in the mood. The tokens are part of the prompt prefix (the
+prompt cache reuses them while the top emotions stay the same) but they are not
+part of any message span, so nothing shows in the transcript.
+
+### Dropped: forward-pass steering
+
+The earlier `llama_set_adapter_cvec` steering (blending the per-emotion vectors
+into the forward pass) was removed: it was invasive, slow and largely redundant
+with attention bias + probe readout. The direction vector files and
+`llama-cvector-generator` stay, because the probe reads them.
 
 ## Server affect API
 
@@ -246,4 +278,11 @@ git remote -v   # origin = this fork, upstream = ggml-org/llama.cpp
 
 ## License
 
-MIT, same as llama.cpp. See `LICENSE`.
+The engine is a fork of llama.cpp and stays under the MIT license in `LICENSE`
+(everything derived from it: `src/`, `common/`, `tools/`, `ggml/`, `include/`,
+`scripts/`).
+
+`GuiStart.py` and `StartupCode/` (the launcher and the local web GUI) are
+original code and are **proprietary, all rights reserved** - see
+`StartupCode/LICENSE`. They only start `llama-server` as a separate process and
+do not link against the engine, so the two licenses do not conflict.

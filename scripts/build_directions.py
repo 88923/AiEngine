@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-"""Generate per-emotion steering (control) vectors for the AiEngine affect sampler.
+"""Generate per-emotion direction vectors for the AiEngine affect probe.
 
 For every engine emotion it builds a contrastive prompt pair file from
 data/lexicon.tsv (words scoring high on that emotion) and runs
-llama-cvector-generator to produce steering/<emotion>.gguf.
+llama-cvector-generator to produce directions/<emotion>.gguf.
 
-The vectors are consumed by the server:
+The vectors are consumed by the server's **probe readout**: at every generated
+token the residual stream is projected on them (cosine alignment) and the result
+feeds the affect state back as SELF_APPRAISE:
 
-    llama-server ... --affect-steer steering --affect-steer-scale 0.5
+    llama-server ... --affect-dirs directions --affect-probe 4.0
 
-At request start the vectors are blended by the current emotions and applied
-to the context with llama_set_adapter_cvec (forward-pass steering).
+(The forward-pass steering these vectors were originally made for was dropped.)
 
 Usage:
-    python scripts/build_steering.py --model models/<model>.gguf
-    python scripts/build_steering.py --model models/<model>.gguf --emotions joy,sadness,anger
-    python scripts/build_steering.py --model models/<model>.gguf --generator build/bin/llama-cvector-generator.exe
-    python scripts/build_steering.py --model ... --pairs 6 --method pca --ngl 99
+    python scripts/build_directions.py --model models/<model>.gguf
+    python scripts/build_directions.py --model models/<model>.gguf --emotions joy,sadness,anger
+    python scripts/build_directions.py --model models/<model>.gguf --generator build/bin/llama-cvector-generator.exe
+    python scripts/build_directions.py --model ... --pairs 6 --method pca --ngl 99
 """
 
 from __future__ import annotations
@@ -111,7 +112,7 @@ def find_generator(explicit: str | None) -> Path:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="path to the GGUF model")
-    ap.add_argument("--out", default="steering", help="output directory for <emotion>.gguf (default: steering)")
+    ap.add_argument("--out", default="directions", help="output directory for <emotion>.gguf (default: directions)")
     ap.add_argument("--lexicon", default="data/lexicon.tsv")
     ap.add_argument("--generator", help="path to llama-cvector-generator")
     ap.add_argument("--emotions", help="comma separated subset (default: all 21)")
@@ -152,7 +153,7 @@ def main() -> int:
     for emotion in emotions:
         out_file = out_dir / (emotion + ".gguf")
         if out_file.exists() and not args.force:
-            print("[steer] %-14s exists, skip" % emotion)
+            print("[dirs] %-14s exists, skip" % emotion)
             n_ok += 1
             continue
         pairs = build_pairs(lex, emotion, max(3, args.pairs))
@@ -162,25 +163,26 @@ def main() -> int:
         neg_file.write_text("\n".join(n for _, n in pairs) + "\n", encoding="utf-8")
 
         if args.dry_run:
-            print("[steer] %-14s wrote %d pairs (%s, %s)" % (emotion, len(pairs), pos_file.name, neg_file.name))
+            print("[dirs] %-14s wrote %d pairs (%s, %s)" % (emotion, len(pairs), pos_file.name, neg_file.name))
             continue
 
         cmd = [str(gen), "-m", str(model), "-ngl", str(args.ngl), "-o", str(out_file),
                "--positive-file", str(pos_file), "--negative-file", str(neg_file),
                "--method", args.method]
-        print("[steer] %-14s generating %s ..." % (emotion, out_file.name))
+        print("[dirs] %-14s generating %s ..." % (emotion, out_file.name))
         r = subprocess.run(cmd)
         if r.returncode != 0 or not out_file.exists():
-            print("[steer] %-14s FAILED (rc=%d)" % (emotion, r.returncode), file=sys.stderr)
+            print("[dirs] %-14s FAILED (rc=%d)" % (emotion, r.returncode), file=sys.stderr)
             continue
         n_ok += 1
-        print("[steer] %-14s -> %s" % (emotion, out_file))
+        print("[dirs] %-14s -> %s" % (emotion, out_file))
 
-    print("[steer] done: %d / %d vectors in %s" % (n_ok, len(emotions), out_dir))
+    print("[dirs] done: %d / %d vectors in %s" % (n_ok, len(emotions), out_dir))
     if n_ok:
-        print("\nuse with: llama-server ... --affect-steer %s --affect-steer-scale 0.5" % args.out)
+        print("\nuse with: llama-server ... --affect-dirs %s --affect-probe 4.0" % args.out)
     return 0 if n_ok == len(emotions) else 1
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

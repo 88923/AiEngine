@@ -2152,22 +2152,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
-        {"--affect-steer"}, "PATH",
-        "engine-level affect: directory with per-emotion control vectors (<emotion>.gguf) for forward-pass steering",
+        {"--affect-dirs"}, "PATH",
+        "engine-level affect: directory with per-emotion direction vectors (<emotion>.gguf), used by the probe readout",
         [](common_params & params, const std::string & value) {
-            params.sampling.affect_steer_dir = value;
-        }
-    ).set_sampling());
-    add_opt(common_arg(
-        {"--affect-steer-scale"}, "N",
-        string_format("engine-level affect: forward-pass steering scale (default: %.2f, 0.0 = disabled)", (double) params.sampling.affect_steer_scale),
-        [](common_params & params, const std::string & value) {
-            params.sampling.affect_steer_scale = std::stof(value);
+            params.sampling.affect_dirs = value;
         }
     ).set_sampling());
     add_opt(common_arg(
         {"--affect-probe"}, "N",
-        "engine-level affect: hidden-state probe readout strength, feeds the model's own representation back into the state (default: 0.0 = disabled, needs --affect-steer)",
+        "engine-level affect: hidden-state probe readout strength, feeds the model's own representation back into the state (default: 0.0 = disabled, needs --affect-dirs)",
         [](common_params & params, const std::string & value) {
             params.sampling.affect_probe = std::stof(value);
         }
@@ -2177,6 +2170,55 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "engine-level affect: layer of the probe readout (default: -1 = two thirds of the depth)",
         [](common_params & params, int value) {
             params.sampling.affect_probe_layer = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-attn"}, "N",
+        "engine-level affect: emotion -> attention salience bias strength (default: 0.0 = disabled, needs --affect-table)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_attn = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-attn-tau"}, "N",
+        "engine-level affect: recency decay of the attention bias in tokens (default: 0.0 = flat)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_attn_tau = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-attn-max"}, "N",
+        string_format("engine-level affect: clamp of the attention bias (default: %.2f, <= 0.0 = no clamp)", (double) params.sampling.affect_attn_max),
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_attn_max = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-prime"}, "N",
+        "engine-level affect: KV priming token budget, prepends per-emotion exemplars from --affect-prime-dir (default: 0 = disabled)",
+        [](common_params & params, int value) {
+            params.sampling.affect_prime_budget = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-prime-dir"}, "PATH",
+        "engine-level affect: directory with per-emotion priming texts (<emotion>.txt)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_prime_dir = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-prime-threshold"}, "N",
+        string_format("engine-level affect: minimum emotion value to prime (default: %.2f)", (double) params.sampling.affect_prime_threshold),
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_prime_threshold = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-prime-top"}, "N",
+        string_format("engine-level affect: how many emotions to prime with (default: %d)", params.sampling.affect_prime_top),
+        [](common_params & params, int value) {
+            params.sampling.affect_prime_top = value;
         }
     ).set_sampling());
     add_opt(common_arg(

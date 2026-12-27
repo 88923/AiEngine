@@ -1295,115 +1295,187 @@ public:
         }
     }
 
-    // Phase 4: affect -> forward-pass steering (control vectors per emotion)
-    std::string affect_steer_dir;
-    float       affect_steer_scale  = 0.0f;
-    int32_t     affect_steer_n_embd = 0;
-    int32_t     affect_steer_il_start = 1;
-    int32_t     affect_steer_il_end   = 0;
-    std::vector<std::vector<float>> affect_steer; // per emotion: data for layers [1, n_layer)
+    // load the token affect table ([n_vocab * 21] fp16); needs the vocabulary, so after model load
+    void affect_table_load() {
+        affect_table.clear();
+        if (params_base.sampling.affect_table.empty() || vocab == nullptr) {
+            return;
+        }
+        const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+        std::ifstream f(params_base.sampling.affect_table, std::ios::binary | std::ios::ate);
+        if (!f) {
+            SRV_WRN("affect: failed to open table %s\n", params_base.sampling.affect_table.c_str());
+            return;
+        }
+        const std::streamsize n_bytes = f.tellg();
+        f.seekg(0, std::ios::beg);
+        const size_t n_expected = (size_t) n_vocab * LLAMA_AFFECT_N_EMOTIONS;
+        if (n_bytes != (std::streamsize) (n_expected * sizeof(uint16_t))) {
+            SRV_WRN("affect: table %s size mismatch (got %lld, expected %zu)\n", params_base.sampling.affect_table.c_str(),
+                    (long long) n_bytes, n_expected * sizeof(uint16_t));
+            return;
+        }
+        affect_table.resize(n_expected);
+        if (f.read(reinterpret_cast<char *>(affect_table.data()), n_bytes)) {
+            SRV_INF("affect: loaded token table %s (%d x %d)\n", params_base.sampling.affect_table.c_str(), n_vocab, LLAMA_AFFECT_N_EMOTIONS);
+        } else {
+            affect_table.clear();
+        }
+    }
 
-    // Phase 6.1: affect <- hidden-state probe readout (the same per-emotion directions, read instead of written)
+    // Phase 6.3: per-emotion priming exemplar tokens (hidden KV prefix, no visible message text)
+    std::vector<llama_tokens> affect_prime; // per emotion
+
+    void affect_prime_load() {
+        affect_prime.clear();
+        if (params_base.sampling.affect_prime_budget <= 0 || vocab == nullptr) {
+            return;
+        }
+        const std::string dir = params_base.sampling.affect_prime_dir.empty()
+            ? std::string("data/priming")
+            : params_base.sampling.affect_prime_dir;
+        affect_prime.assign(LLAMA_AFFECT_N_EMOTIONS, {});
+        int n = 0;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            const std::string fname = dir + "/" + llama_affect_emotion_name(e) + ".txt";
+            std::ifstream f(fname);
+            if (!f) {
+                continue;
+            }
+            std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
+                text.pop_back();
+            }
+            if (text.empty()) {
+                continue;
+            }
+            affect_prime[e] = common_tokenize(vocab, text, false, false);
+            if (!affect_prime[e].empty()) {
+                ++n;
+            }
+        }
+        if (n == 0) {
+            SRV_WRN("affect: --affect-prime is set but no priming texts were found in %s\n", dir.c_str());
+            affect_prime.clear();
+            return;
+        }
+        SRV_INF("affect: loaded priming exemplars for %d emotions from %s (budget %d tokens)\n",
+                n, dir.c_str(), params_base.sampling.affect_prime_budget);
+    }
+
+    // the priming prefix for the current mood: the strongest emotions above the threshold, in budget
+    llama_tokens affect_prime_for_state(const llama_affect_state & st) const {
+        llama_tokens out;
+        const int32_t budget = params_base.sampling.affect_prime_budget;
+        if (budget <= 0 || affect_prime.empty()) {
+            return out;
+        }
+        std::vector<std::pair<float, int>> top;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            if (affect_prime[e].empty()) {
+                continue;
+            }
+            if (st.emotions[e] >= params_base.sampling.affect_prime_threshold) {
+                top.emplace_back(st.emotions[e], e);
+            }
+        }
+        std::sort(top.begin(), top.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+        const int32_t n_top = std::min<int32_t>((int32_t) top.size(), params_base.sampling.affect_prime_top);
+        for (int32_t i = 0; i < n_top; ++i) {
+            for (llama_token t : affect_prime[top[i].second]) {
+                if ((int32_t) out.size() >= budget) {
+                    return out;
+                }
+                out.push_back(t);
+            }
+        }
+        return out;
+    }
+
+    // Phase 6.2: push the emotion state into the context for the attention salience bias
+    void affect_attn_apply(llama_context * ctx, const llama_affect_state & st) {
+        const float alpha = params_base.sampling.affect_attn;
+        if (ctx == nullptr || alpha <= 0.0f || affect_table.empty() || vocab == nullptr) {
+            if (ctx != nullptr) {
+                llama_set_affect_attn(ctx, nullptr);
+            }
+            return;
+        }
+        llama_affect_attn_params ap = {};
+        ap.alpha        = alpha;
+        ap.tau          = params_base.sampling.affect_attn_tau;
+        ap.max_bias     = params_base.sampling.affect_attn_max;
+        ap.emotions     = st.emotions;
+        ap.token_affect = affect_table.data();
+        ap.n_vocab      = (int32_t) llama_vocab_n_tokens(vocab);
+        llama_set_affect_attn(ctx, &ap);
+    }
+
+    // Phase 6.1: per-emotion direction vectors (<emotion>.gguf, built by scripts/build_directions.py).
+    // They are only read now (probe readout); the forward-pass steering they were originally made
+    // for was dropped.
+    std::string affect_dirs_dir;
+    int32_t     affect_dir_n_embd = 0;
+    std::vector<std::vector<float>> affect_dirs; // per emotion: data for layers [1, n_layer)
+
+    // Phase 6.1: hidden-state probe readout state
     float   affect_probe_scale = 0.0f;
     int32_t affect_probe_layer = -1;
     bool    affect_probe_ok    = false;
 
-    void affect_steer_load() {
-        affect_steer.clear();
-        affect_steer_n_embd = 0;
-        affect_steer_scale  = params_base.sampling.affect_steer_scale;
-        affect_probe_scale  = params_base.sampling.affect_probe;
-        affect_probe_layer  = params_base.sampling.affect_probe_layer;
-        affect_probe_ok     = false;
-        // the probe reads the same per-emotion directions, so load them when either side is enabled
-        if (affect_steer_dir.empty() || model_tgt == nullptr ||
-                (affect_steer_scale <= 0.0f && affect_probe_scale <= 0.0f)) {
+    void affect_dirs_load() {
+        affect_dirs.clear();
+        affect_dir_n_embd  = 0;
+        affect_probe_scale = params_base.sampling.affect_probe;
+        affect_probe_layer = params_base.sampling.affect_probe_layer;
+        affect_probe_ok    = false;
+        if (affect_dirs_dir.empty() || model_tgt == nullptr || affect_probe_scale <= 0.0f) {
             return;
         }
         const int32_t n_layer = llama_model_n_layer(model_tgt);
-        affect_steer_il_start = 1;
-        affect_steer_il_end   = n_layer;
-        affect_steer.assign(LLAMA_AFFECT_N_EMOTIONS, {});
+        affect_dirs.assign(LLAMA_AFFECT_N_EMOTIONS, {});
         int n_loaded = 0;
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-            const std::string fname = affect_steer_dir + "/" + llama_affect_emotion_name(e) + ".gguf";
+            const std::string fname = affect_dirs_dir + "/" + llama_affect_emotion_name(e) + ".gguf";
             if (!std::filesystem::exists(fname)) {
                 continue;
             }
             const auto cv = common_control_vector_load({ { 1.0f, fname } }, n_layer);
             if (cv.n_embd <= 0 || cv.data.empty()) {
-                SRV_WRN("affect: failed to load steering vector %s\n", fname.c_str());
+                SRV_WRN("affect: failed to load direction vector %s\n", fname.c_str());
                 continue;
             }
-            if (affect_steer_n_embd == 0) {
-                affect_steer_n_embd = cv.n_embd;
+            if (affect_dir_n_embd == 0) {
+                affect_dir_n_embd = cv.n_embd;
             }
-            if (cv.n_embd != affect_steer_n_embd) {
-                SRV_WRN("affect: steering vector %s n_embd mismatch\n", fname.c_str());
+            if (cv.n_embd != affect_dir_n_embd) {
+                SRV_WRN("affect: direction vector %s n_embd mismatch\n", fname.c_str());
                 continue;
             }
-            affect_steer[e] = cv.data;
+            affect_dirs[e] = cv.data;
             ++n_loaded;
         }
         if (n_loaded > 0) {
-            SRV_INF("affect: loaded %d per-emotion steering vectors from %s\n", n_loaded, affect_steer_dir.c_str());
+            SRV_INF("affect: loaded %d per-emotion direction vectors from %s\n", n_loaded, affect_dirs_dir.c_str());
         } else {
-            affect_steer.clear();
-            affect_steer_n_embd = 0;
+            affect_dirs.clear();
+            affect_dir_n_embd = 0;
+            SRV_WRN("%s", "affect: --affect-probe needs the per-emotion direction vectors (--affect-dirs DIR); probe disabled\n");
+            return;
         }
 
         // probe: read the residual stream at one layer and project it on the emotion directions
-        if (affect_probe_scale > 0.0f) {
-            if (affect_steer.empty() || affect_steer_n_embd <= 0 || ctx_tgt == nullptr) {
-                SRV_WRN("%s", "affect: --affect-probe needs the steering vectors (--affect-steer DIR); probe disabled\n");
-            } else {
-                int32_t layer = affect_probe_layer;
-                if (layer <= 0) {
-                    layer = std::max<int32_t>(1, (n_layer * 2) / 3); // default: two thirds of the depth
-                }
-                if (layer > n_layer) {
-                    layer = n_layer;
-                }
-                affect_probe_layer = layer;
-                llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) layer, true);
-                affect_probe_ok = true;
-                SRV_INF("affect: probe readout on layer %d (scale %.2f)\n", layer, (double) affect_probe_scale);
-            }
+        int32_t layer = affect_probe_layer;
+        if (layer <= 0) {
+            layer = std::max<int32_t>(1, (n_layer * 2) / 3); // default: two thirds of the depth
         }
-    }
-
-    void affect_steer_apply(llama_context * ctx, const llama_affect_state & st) {
-        if (affect_steer.empty() || affect_steer_n_embd <= 0 || ctx == nullptr) {
-            return;
+        if (layer > n_layer) {
+            layer = n_layer;
         }
-        size_t n = 0;
-        for (const auto & v : affect_steer) {
-            n = std::max(n, v.size());
-        }
-        if (n == 0) {
-            return;
-        }
-        std::vector<float> blend(n, 0.0f);
-        bool any = false;
-        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS && e < (int) affect_steer.size(); ++e) {
-            const float w = st.emotions[e] * affect_steer_scale;
-            if (w <= 1e-4f) {
-                continue;
-            }
-            const auto & vec = affect_steer[e];
-            const size_t m = std::min(n, vec.size());
-            for (size_t i = 0; i < m; ++i) {
-                blend[i] += w * vec[i];
-            }
-            any = true;
-        }
-        if (!any) {
-            llama_set_adapter_cvec(ctx, nullptr, 0, affect_steer_n_embd, 0, 0); // disable
-            return;
-        }
-        if (llama_set_adapter_cvec(ctx, blend.data(), blend.size(), affect_steer_n_embd, affect_steer_il_start, affect_steer_il_end) != 0) {
-            SRV_WRN("%s", "affect: failed to apply the steering blend\n");
-        }
+        affect_probe_layer = layer;
+        llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) layer, true);
+        affect_probe_ok = true;
+        SRV_INF("affect: probe readout on layer %d (scale %.2f)\n", layer, (double) affect_probe_scale);
     }
 
     // Phase 6.1: read the residual stream that produced the just-sampled token at the probe layer,
@@ -1418,7 +1490,7 @@ public:
             return;
         }
 
-        const int32_t n_embd = affect_steer_n_embd;
+        const int32_t n_embd = affect_dir_n_embd;
         const size_t  off    = (size_t) (affect_probe_layer - 1) * n_embd;
 
         float hnorm = 0.0f;
@@ -1431,8 +1503,8 @@ public:
         hnorm = sqrtf(hnorm);
 
         float stim[LLAMA_AFFECT_N_EMOTIONS] = {};
-        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS && e < (int) affect_steer.size(); ++e) {
-            const auto & dir = affect_steer[e];
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS && e < (int) affect_dirs.size(); ++e) {
+            const auto & dir = affect_dirs[e];
             if (dir.size() < off + (size_t) n_embd) {
                 continue;
             }
@@ -1641,29 +1713,9 @@ private:
 
         params_base = params;
         affect_state_path = params_base.sampling.affect_state_path;
-        affect_steer_dir  = params_base.sampling.affect_steer_dir;
+        affect_dirs_dir   = params_base.sampling.affect_dirs;
         affect_state_load_file();
         affect_table.clear();
-        if (!params_base.sampling.affect_table.empty() && vocab != nullptr) {
-            const int32_t n_vocab = llama_vocab_n_tokens(vocab);
-            std::ifstream f(params_base.sampling.affect_table, std::ios::binary | std::ios::ate);
-            if (f) {
-                const std::streamsize n_bytes = f.tellg();
-                f.seekg(0, std::ios::beg);
-                const size_t n_expected = (size_t) n_vocab * LLAMA_AFFECT_N_EMOTIONS;
-                if (n_bytes == (std::streamsize) (n_expected * sizeof(uint16_t))) {
-                    affect_table.resize(n_expected);
-                    if (f.read(reinterpret_cast<char *>(affect_table.data()), n_bytes)) {
-                        SRV_INF("affect: loaded token table %s (%d x %d)\n", params_base.sampling.affect_table.c_str(), n_vocab, LLAMA_AFFECT_N_EMOTIONS);
-                    } else {
-                        affect_table.clear();
-                    }
-                } else {
-                    SRV_WRN("affect: table %s size mismatch (got %lld, expected %zu)\n", params_base.sampling.affect_table.c_str(),
-                            (long long) n_bytes, n_expected * sizeof(uint16_t));
-                }
-            }
-        }
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
@@ -1778,7 +1830,10 @@ private:
 
         vocab = llama_model_get_vocab(model_tgt);
 
-        affect_steer_load();
+        // the affect table is vocabulary specific, so it can only be loaded once the vocab exists
+        affect_table_load();
+        affect_dirs_load();
+        affect_prime_load();
 
         is_enc_dec = llama_model_has_encoder(model_tgt) && llama_model_has_decoder(model_tgt);
         if (is_enc_dec && params_base.n_parallel != 1) {
@@ -2762,11 +2817,11 @@ private:
             }
         }
 
-        // affect -> forward-pass steering: blend the per-emotion control vectors by the current state
+        // phase 6.2: emotion -> attention salience bias
         if (slot.smpl) {
-            llama_affect_state st_steer;
-            if (common_sampler_affect_get_state(slot.smpl.get(), &st_steer)) {
-                affect_steer_apply(ctx_tgt, st_steer);
+            llama_affect_state st_attn;
+            if (common_sampler_affect_get_state(slot.smpl.get(), &st_attn)) {
+                affect_attn_apply(ctx_tgt, st_attn);
             }
         }
 
@@ -6309,8 +6364,23 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     meta->logit_bias_eog,
                     data);
 
-            task.apply_chat_session(chat_session);
             task.affect_text = affect_text;
+
+            // phase 6.3: hidden KV priming prefix from the mood carried into this request
+            {
+                llama_tokens prime;
+                {
+                    std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+                    if (ctx_server.affect_has_state) {
+                        prime = ctx_server.affect_prime_for_state(ctx_server.affect_state);
+                    }
+                }
+                if (!prime.empty()) {
+                    task.tokens.prepend(prime);
+                }
+            }
+
+            task.apply_chat_session(chat_session);
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
