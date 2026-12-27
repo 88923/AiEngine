@@ -1149,6 +1149,11 @@ public:
 
     server_state_callback_t callback_state = [](server_state, json) -> void {};
 
+    // engine-level affect: last known state (single default conversation)
+    std::mutex         affect_mutex;
+    llama_affect_state affect_state     = {};
+    bool               affect_has_state = false;
+
     server_context_impl() {
         mtmd_helper_log_set(common_log_default_callback, nullptr);
     }
@@ -1733,6 +1738,15 @@ private:
                 // flush the generated token stats before reset()
                 if (slot.stats.n_gen > 0) {
                     metrics_on_prediction(slot);
+                }
+                // remember the affect state for the next request
+                if (slot.smpl) {
+                    llama_affect_state st;
+                    if (common_sampler_affect_get_state(slot.smpl.get(), &st)) {
+                        std::lock_guard<std::mutex> lock(affect_mutex);
+                        affect_state = st;
+                        affect_has_state = true;
+                    }
                 }
             };
 
@@ -2362,6 +2376,12 @@ private:
 
         // appraise the last user message into the affect state (engine-level feelings, no prompt tokens)
         if (slot.smpl) {
+            {
+                std::lock_guard<std::mutex> lock(affect_mutex);
+                if (affect_has_state) {
+                    common_sampler_affect_set_state(slot.smpl.get(), &affect_state);
+                }
+            }
             const common_chat_msg_span * last_user = nullptr;
             for (const auto & span : task.params.message_spans.spans) {
                 if (span.role == COMMON_CHAT_ROLE_USER) {
@@ -6931,6 +6951,101 @@ void server_routes::init_routes() {
         } else {
             res->ok(get_res_models(*meta));
         }
+        return res;
+    };
+
+    this->get_affect = [this](const server_http_req &) {
+        auto res = create_response(true);
+
+        llama_affect_state st = {};
+        bool has_state = false;
+        {
+            std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+            st = ctx_server.affect_state;
+            has_state = ctx_server.affect_has_state;
+        }
+        if (!has_state) {
+            llama_affect_state_default(&st);
+        }
+
+        float charge = 0.0f;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            charge += st.emotions[e];
+        }
+        charge = std::min(1.0f, charge / 4.0f);
+
+        const float temp_k     = params.sampling.affect_temp;
+        const float temp_scale = std::max(0.25f, 1.0f + temp_k * charge);
+
+        json out;
+        out["has_state"]         = has_state;
+        out["charge"]            = charge;
+        out["temperature_scale"] = temp_scale;
+        out["temperature"]       = params.sampling.temp * temp_scale;
+        out["emotions"]  = json::object();
+        out["chemicals"] = json::object();
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            out["emotions"][llama_affect_emotion_name(e)] = st.emotions[e];
+        }
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            out["chemicals"][llama_affect_chemical_name(c)] = st.chemicals[c];
+        }
+
+        res->ok(out);
+        return res;
+    };
+
+    this->post_affect = [this](const server_http_req & req) {
+        auto res = create_response();
+
+        const json body = json::parse(req.body);
+        const std::string action = json_value(body, "action", std::string("get"));
+
+        llama_affect_state st = {};
+        {
+            std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+            if (ctx_server.affect_has_state) {
+                st = ctx_server.affect_state;
+            } else {
+                llama_affect_state_default(&st);
+            }
+        }
+
+        if (action == "reset") {
+            llama_affect_state_default(&st);
+        } else if (action == "set" || action == "inject_emotion" || action == "inject_chemical") {
+            const bool inject = action != "set";
+            const auto apply_obj = [&](const json & obj, float * dst, int n, const char * (*name_fn)(int32_t)) {
+                if (!obj.is_object()) {
+                    return;
+                }
+                for (auto it = obj.begin(); it != obj.end(); ++it) {
+                    for (int i = 0; i < n; ++i) {
+                        if (it.key() == name_fn(i)) {
+                            const float v = std::max(0.0f, std::min(1.0f, it.value().get<float>()));
+                            dst[i] = inject ? std::min(1.0f, dst[i] + v) : v;
+                        }
+                    }
+                }
+            };
+            if (body.contains("emotions") && (action != "inject_chemical")) {
+                apply_obj(body.at("emotions"), st.emotions, LLAMA_AFFECT_N_EMOTIONS, llama_affect_emotion_name);
+            }
+            if (body.contains("chemicals") && (action != "inject_emotion")) {
+                apply_obj(body.at("chemicals"), st.chemicals, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
+            }
+        } else if (action != "get") {
+            res->error(format_error_response("unknown affect action: " + action, ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+
+        if (action != "get") {
+            std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+            ctx_server.affect_state = st;
+            ctx_server.affect_has_state = true;
+        }
+
+        res->ok(json{{"success", true}});
         return res;
     };
 

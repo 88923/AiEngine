@@ -1612,6 +1612,13 @@ extern "C" {
     /// @details Total emotional charge in [0, 1] (normalized excess over baseline).
     LLAMA_API bool llama_sampler_affect_get_charge(const struct llama_sampler * smpl, float * charge);
 
+    /// @details Names of the emotions / chemicals (index in llama_affect_state), for display.
+    LLAMA_API const char * llama_affect_emotion_name (int32_t emotion);
+    LLAMA_API const char * llama_affect_chemical_name(int32_t chemical);
+
+    /// @details Fill the default affect state: emotions 0, chemicals at their baseline.
+    LLAMA_API void llama_affect_state_default(struct llama_affect_state * state);
+
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 

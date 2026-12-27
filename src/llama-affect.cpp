@@ -289,3 +289,29 @@ bool llama_affect_has_deviation(const struct llama_affect * a) {
     }
     return false;
 }
+
+const char * llama_affect_emotion_name(int32_t emotion) {
+    if (emotion < 0 || emotion >= LLAMA_AFFECT_N_EMOTIONS) {
+        return "unknown";
+    }
+    return LLAMA_AFFECT_EMOTIONS[emotion].name;
+}
+
+const char * llama_affect_chemical_name(int32_t chemical) {
+    if (chemical < 0 || chemical >= LLAMA_AFFECT_N_CHEMICALS) {
+        return "unknown";
+    }
+    return LLAMA_AFFECT_CHEMICALS[chemical].name;
+}
+
+void llama_affect_state_default(struct llama_affect_state * state) {
+    if (state == nullptr) {
+        return;
+    }
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        state->emotions[e] = 0.0f;
+    }
+    for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+        state->chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
+    }
+}
