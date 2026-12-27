@@ -1577,11 +1577,21 @@ extern "C" {
     /// endorphin, gaba, glutamate, acetylcholine, testosterone, melatonin, vasopressin,
     /// endocannabinoid, dynorphin, npy, crh, adenosine, orexin, glucose, cytokines, bdnf,
     /// histamine, prolactin.
+#define LLAMA_AFFECT_N_MEMORY 8
+
+    struct llama_affect_memory {
+        float stimulus[LLAMA_AFFECT_N_EMOTIONS]; // the event's stimulus
+        float weight;                            // salience 0..1, decays over time
+    };
+
     struct llama_affect_state {
-        float emotions [LLAMA_AFFECT_N_EMOTIONS];
-        float chemicals[LLAMA_AFFECT_N_CHEMICALS];
-        float baselines[LLAMA_AFFECT_N_CHEMICALS]; // allostasis: traits drift over time
-        float regard   [LLAMA_AFFECT_N_REGARD];    // how highly the user is regarded (trust, respect, affection, familiarity)
+        float emotions  [LLAMA_AFFECT_N_EMOTIONS];
+        float chemicals [LLAMA_AFFECT_N_CHEMICALS];
+        float baselines [LLAMA_AFFECT_N_CHEMICALS]; // allostasis: traits drift over time
+        float regard    [LLAMA_AFFECT_N_REGARD];    // how highly the user is regarded (trust, respect, affection, familiarity)
+        float adaptation[LLAMA_AFFECT_N_EMOTIONS];  // habituation per emotion
+        struct llama_affect_memory memory[LLAMA_AFFECT_N_MEMORY]; // emotional memories (persisted)
+        int32_t n_memory;
     };
 
     struct llama_affect_params {

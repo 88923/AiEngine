@@ -91,23 +91,12 @@ extern const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT];
 // default regard (see enum llama_affect_regard_id)
 extern const float LLAMA_AFFECT_REGARD_DEFAULT[LLAMA_AFFECT_N_REGARD];
 
-// emotional memory: strong events are stored and slowly re-release (rumination)
-#define LLAMA_AFFECT_N_MEMORY 8
-
-struct llama_affect_memory_entry {
-    float stimulus[LLAMA_AFFECT_N_EMOTIONS];
-    float weight; // salience 0..1, decays over time
-};
-
 // affect context attached to the sampler
 struct llama_affect {
-    struct llama_affect_state state;
+    struct llama_affect_state state; // everything persistent (emotions, chemicals, baselines, regard, adaptation, memory)
     int64_t  t_last_us;
     int32_t  self_source; // source used for accepted tokens (THOUGHT / OUTPUT)
-    float    adaptation[LLAMA_AFFECT_N_EMOTIONS]; // habituation per emotion (0..1)
     uint32_t rng_state; // moodiness noise
-    struct llama_affect_memory_entry memory[LLAMA_AFFECT_N_MEMORY];
-    int32_t  n_memory;
 };
 
 void llama_affect_init(struct llama_affect * a, int64_t now_us, int32_t self_source);

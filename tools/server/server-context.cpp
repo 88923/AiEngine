@@ -1172,6 +1172,22 @@ public:
         for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
             j["regard"][llama_affect_regard_name(r)] = st.regard[r];
         }
+        j["adaptation"] = json::object();
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            j["adaptation"][llama_affect_emotion_name(e)] = st.adaptation[e];
+        }
+        j["memory"] = json::array();
+        for (int m = 0; m < st.n_memory && m < LLAMA_AFFECT_N_MEMORY; ++m) {
+            json item;
+            item["weight"] = st.memory[m].weight;
+            item["stimulus"] = json::object();
+            for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                if (st.memory[m].stimulus[e] > 0.0f) {
+                    item["stimulus"][llama_affect_emotion_name(e)] = st.memory[m].stimulus[e];
+                }
+            }
+            j["memory"].push_back(item);
+        }
         return j;
     }
 
@@ -1199,6 +1215,46 @@ public:
         read("chemicals", st.chemicals, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
         read("baselines", st.baselines, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
         read("regard",    st.regard,    LLAMA_AFFECT_N_REGARD,    llama_affect_regard_name);
+        read("adaptation", st.adaptation, LLAMA_AFFECT_N_EMOTIONS, llama_affect_emotion_name);
+
+        if (j.contains("memory")) {
+            const json & arr = j.at("memory");
+            if (arr.is_array()) {
+                int m = 0;
+                for (size_t i = 0; i < arr.size() && m < LLAMA_AFFECT_N_MEMORY; ++i) {
+                    const json & item = arr.at(i);
+                    if (!item.is_object()) {
+                        continue;
+                    }
+                    auto & mem = st.memory[m];
+                    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                        mem.stimulus[e] = 0.0f;
+                    }
+                    if (item.contains("weight")) {
+                        const json & w = item.at("weight");
+                        mem.weight = w.is_number() ? std::max(0.0f, std::min(1.0f, w.get<float>())) : 0.0f;
+                    } else {
+                        mem.weight = 0.0f;
+                    }
+                    if (item.contains("stimulus")) {
+                        const json & s = item.at("stimulus");
+                        if (s.is_object()) {
+                            for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                                const char * name = llama_affect_emotion_name(e);
+                                if (s.contains(name)) {
+                                    const json & v = s.at(name);
+                                    if (v.is_number()) {
+                                        mem.stimulus[e] = std::max(0.0f, std::min(1.0f, v.get<float>()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ++m;
+                }
+                st.n_memory = m;
+            }
+        }
     }
 
     void affect_state_load_file() {
@@ -7131,6 +7187,11 @@ void server_routes::init_routes() {
         for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
             out["regard"][llama_affect_regard_name(r)] = st.regard[r];
         }
+        out["adaptation"] = json::object();
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            out["adaptation"][llama_affect_emotion_name(e)] = st.adaptation[e];
+        }
+        out["n_memory"] = st.n_memory;
 
         res->ok(out);
         return res;

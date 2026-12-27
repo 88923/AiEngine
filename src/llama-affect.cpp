@@ -196,7 +196,7 @@ static inline float llama_affect_dev(const struct llama_affect * a, int chem) {
 void llama_affect_reset(struct llama_affect * a) {
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
         a->state.emotions[e] = 0.0f;
-        a->adaptation[e] = 0.0f;
+        a->state.adaptation[e] = 0.0f;
     }
     for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
         a->state.chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
@@ -207,11 +207,11 @@ void llama_affect_reset(struct llama_affect * a) {
     }
     for (int m = 0; m < LLAMA_AFFECT_N_MEMORY; ++m) {
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-            a->memory[m].stimulus[e] = 0.0f;
+            a->state.memory[m].stimulus[e] = 0.0f;
         }
-        a->memory[m].weight = 0.0f;
+        a->state.memory[m].weight = 0.0f;
     }
-    a->n_memory = 0;
+    a->state.n_memory = 0;
     a->t_last_us = 0;
     if (a->rng_state == 0) {
         a->rng_state = 0x9e3779b9u;
@@ -265,7 +265,7 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
         const float k = powf(0.5f, dt / (LLAMA_AFFECT_EMOTIONS[e].half_life * hl_mod));
         a->state.emotions[e] *= k;
         // habituation fades, so a repeated stimulus eventually feels again
-        a->adaptation[e] *= powf(0.5f, dt / 120.0f);
+        a->state.adaptation[e] *= powf(0.5f, dt / 120.0f);
     }
 
     // moodiness: the more charged, the more the state drifts on its own
@@ -296,8 +296,8 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
     }
 
     // emotional memory: rumination re-releases a damped fraction, memories fade
-    for (int m = 0; m < a->n_memory; ++m) {
-        auto & mem = a->memory[m];
+    for (int m = 0; m < a->state.n_memory; ++m) {
+        auto & mem = a->state.memory[m];
         if (mem.weight <= 1e-4f) {
             continue;
         }
@@ -358,8 +358,8 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
         const float raw = llama_affect_clamp01(stimulus[e]) * g_eff * sensitivity;
         // habituation: repeated exposure to the same stimulus gives a smaller reaction
-        delta[e] = raw / (1.0f + 2.0f * a->adaptation[e]);
-        a->adaptation[e] = llama_affect_clamp01(a->adaptation[e] + 0.15f * raw);
+        delta[e] = raw / (1.0f + 2.0f * a->state.adaptation[e]);
+        a->state.adaptation[e] = llama_affect_clamp01(a->state.adaptation[e] + 0.15f * raw);
         a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + delta[e]);
     }
 
@@ -384,6 +384,21 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
         a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION]   = llama_affect_clamp01(a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION]   + 0.003f * s_pos - 0.002f * s_neg);
         a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] = llama_affect_clamp01(a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] + 0.002f);
 
+        // conditioning: a familiar user's praise is calming by itself (the cue is the known user);
+        // hostility from someone cared for hurts more
+        {
+            const float fam = a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY];
+            const float aff = a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION];
+            if (s_pos > 0.0f && fam > 0.0f) {
+                a->state.chemicals[LLAMA_AFFECT_CHEM_OXYTOCIN]    = llama_affect_clamp01(a->state.chemicals[LLAMA_AFFECT_CHEM_OXYTOCIN]    + 0.30f * s_pos * fam);
+                a->state.chemicals[LLAMA_AFFECT_CHEM_VASOPRESSIN] = llama_affect_clamp01(a->state.chemicals[LLAMA_AFFECT_CHEM_VASOPRESSIN] + 0.15f * s_pos * fam);
+            }
+            if (s_neg > 0.0f && aff > 0.0f) {
+                a->state.chemicals[LLAMA_AFFECT_CHEM_CORTISOL] = llama_affect_clamp01(a->state.chemicals[LLAMA_AFFECT_CHEM_CORTISOL] + 0.20f * s_neg * aff);
+                a->state.chemicals[LLAMA_AFFECT_CHEM_DYNORPHIN] = llama_affect_clamp01(a->state.chemicals[LLAMA_AFFECT_CHEM_DYNORPHIN] + 0.20f * s_neg * aff);
+            }
+        }
+
         // store emotionally significant events in memory (rumination later re-releases them)
         float salience = 0.0f;
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
@@ -391,21 +406,21 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
         }
         if (salience > 0.8f) {
             int slot = 0;
-            if (a->n_memory < LLAMA_AFFECT_N_MEMORY) {
-                slot = a->n_memory++;
+            if (a->state.n_memory < LLAMA_AFFECT_N_MEMORY) {
+                slot = a->state.n_memory++;
             } else {
-                float min_w = a->memory[0].weight;
+                float min_w = a->state.memory[0].weight;
                 for (int m = 1; m < LLAMA_AFFECT_N_MEMORY; ++m) {
-                    if (a->memory[m].weight < min_w) {
-                        min_w = a->memory[m].weight;
+                    if (a->state.memory[m].weight < min_w) {
+                        min_w = a->state.memory[m].weight;
                         slot = m;
                     }
                 }
             }
             for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-                a->memory[slot].stimulus[e] = llama_affect_clamp01(stimulus[e]);
+                a->state.memory[slot].stimulus[e] = llama_affect_clamp01(stimulus[e]);
             }
-            a->memory[slot].weight = std::max(a->memory[slot].weight, llama_affect_clamp01(salience * 0.5f));
+            a->state.memory[slot].weight = std::max(a->state.memory[slot].weight, llama_affect_clamp01(salience * 0.5f));
         }
     }
 }
@@ -467,6 +482,16 @@ void llama_affect_state_default(struct llama_affect_state * state) {
     for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
         state->regard[r] = LLAMA_AFFECT_REGARD_DEFAULT[r];
     }
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        state->adaptation[e] = 0.0f;
+    }
+    for (int m = 0; m < LLAMA_AFFECT_N_MEMORY; ++m) {
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            state->memory[m].stimulus[e] = 0.0f;
+        }
+        state->memory[m].weight = 0.0f;
+    }
+    state->n_memory = 0;
 }
 
 bool llama_affect_state_appraise_text(struct llama_affect_state * state,
