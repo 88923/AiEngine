@@ -123,6 +123,14 @@ std::string common_sampler_type_to_str(enum common_sampler_type cnstr);
 std::vector<enum common_sampler_type> common_sampler_types_from_names(const std::vector<std::string> & names);
 std::vector<enum common_sampler_type> common_sampler_types_from_chars(const std::string & chars);
 
+// affect sampler helpers (the affect node is looked up in the sampler chain)
+bool common_sampler_affect_observe(struct common_sampler * gsmpl, const llama_token * tokens, size_t n_tokens, int32_t source);
+bool common_sampler_affect_apply_event(struct common_sampler * gsmpl, const float * stimulus, int32_t source);
+bool common_sampler_affect_set_source(struct common_sampler * gsmpl, int32_t source);
+bool common_sampler_affect_get_state(const struct common_sampler * gsmpl, llama_affect_state * state);
+bool common_sampler_affect_set_state(struct common_sampler * gsmpl, const llama_affect_state * state);
+bool common_sampler_affect_get_charge(const struct common_sampler * gsmpl, float * charge);
+
 // add the strings that are a single token in the vocab to the preserved tokens
 void common_sampling_add_preserved_tokens(common_params_sampling & sampling, const llama_vocab * vocab, const std::vector<std::string> & tokens);
 

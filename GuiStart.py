@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
-"""GuiStart.py - one-command launcher and web GUI for AiEngine.
+"""GuiStart.py - one-command launcher, builder and web GUI for AiEngine.
 
-What it does:
-  - finds llama-server and a model (or takes --model)
-  - starts llama-server with the affect sampler flags
-  - serves a small local web GUI (chat + emotion/chemical state bars)
-  - opens the browser
+What it does (all automatic):
+  1. builds llama-server if it is not built yet (finds MSVC + cmake + ninja, CUDA auto)
+  2. finds a model, or downloads one from Hugging Face if none is in ./models
+  3. builds the affect table for the model if it is missing (scripts/build_affect_table.py)
+  4. starts llama-server with the affect sampler flags
+  5. serves a local web GUI (chat + emotion/chemical state bars) and opens the browser
 
 Usage:
   python GuiStart.py
-  python GuiStart.py --model models/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf --beta 0.5
-  python GuiStart.py --no-gpu --beta 0.5 --no-browser
+  python GuiStart.py --model models/model.gguf --beta 0.5
+  python GuiStart.py --no-gpu --quant Q4_K_M
+  python GuiStart.py --setup-only          (build + model + table only)
 
-Python stdlib only. The GUI talks to the local proxy built into this script,
-which forwards to llama-server on http://127.0.0.1:8080.
+Python stdlib only. GUI proxies to llama-server on http://127.0.0.1:8080.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -31,6 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+
+HF_DEFAULT_REPO = "Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF"
 
 EMOTIONS = [
     "joy", "sadness", "anger", "fear", "anxiety", "disgust", "surprise",
@@ -48,58 +53,125 @@ CHEMICALS = [
 ]
 
 
-def find_server() -> Path:
+# ----------------------------------------------------------------------------- build
+
+def find_server() -> Path | None:
     for rel in ("build/bin/llama-server.exe", "build/bin/llama-server",
                 "build/bin/Release/llama-server.exe"):
         p = ROOT / rel
         if p.exists():
             return p
-    raise SystemExit("llama-server not found under build/bin - build it first (see README.md)")
+    return None
 
 
-def find_model(explicit: str | None) -> Path:
-    if explicit:
-        p = Path(explicit)
-        if not p.is_absolute():
-            p = ROOT / p
-        if not p.exists():
-            raise SystemExit(f"model not found: {p}")
-        return p
-    models = sorted((ROOT / "models").glob("*.gguf")) if (ROOT / "models").is_dir() else []
-    if not models:
-        raise SystemExit("no model given and no .gguf in ./models - pass --model path/to/model.gguf")
-    for m in models:
-        if "deepseek" in m.name.lower():
-            return m
-    return models[0]
-
-
-def find_table(model: Path, explicit: str | None) -> Path | None:
-    if explicit:
-        p = Path(explicit)
-        if not p.is_absolute():
-            p = ROOT / p
-        return p if p.exists() else None
-    for cand in (model.with_suffix(".affect.bin"),
-                 model.parent / (model.stem + ".affect.bin")):
+def find_vcvars() -> Path | None:
+    if os.name != "nt":
+        return None
+    roots: list[Path] = []
+    vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
+    if vswhere.exists():
+        try:
+            out = subprocess.run(
+                [str(vswhere), "-latest", "-products", "*",
+                 "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                 "-property", "installationPath", "-nologo"],
+                capture_output=True, text=True, timeout=30)
+            for line in out.stdout.splitlines():
+                line = line.strip()
+                if line:
+                    roots.append(Path(line))
+        except Exception:
+            pass
+    for base in (r"C:\Program Files\Microsoft Visual Studio\2022",
+                 r"C:\Program Files (x86)\Microsoft Visual Studio\2022"):
+        p = Path(base)
+        if p.is_dir():
+            for sub in ("BuildTools", "Community", "Professional", "Enterprise"):
+                roots.append(p / sub)
+    for r in roots:
+        cand = r / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
         if cand.exists():
             return cand
     return None
 
 
-def wait_health(base: str, proc: subprocess.Popen | None, timeout: float = 300.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if proc is not None and proc.poll() is not None:
-            raise SystemExit(f"llama-server exited early (code {proc.returncode})")
-        try:
-            with urllib.request.urlopen(base + "/health", timeout=2.0) as r:
-                if r.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.5)
-    raise SystemExit("llama-server did not become ready in time")
+def find_cmake() -> Path | None:
+    exe = shutil.which("cmake")
+    if exe:
+        return Path(exe)
+    vcv = find_vcvars()
+    if vcv is not None:
+        # <install>/VC/Auxiliary/Build/vcvars64.bat -> <install>
+        root = vcv.parents[3]
+        cand = root / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "CMake" / "bin" / "cmake.exe"
+        if cand.exists():
+            return cand
+    for cand in (Path(r"C:\Program Files\CMake\bin\cmake.exe"),
+                 Path(r"C:\Program Files (x86)\CMake\bin\cmake.exe")):
+        if cand.exists():
+            return cand
+    return None
 
+
+def find_ninja() -> Path | None:
+    exe = shutil.which("ninja")
+    if exe:
+        return Path(exe)
+    vcv = find_vcvars()
+    if vcv is not None:
+        root = vcv.parents[3]
+        cand = root / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "Ninja" / "ninja.exe"
+        if cand.exists():
+            return cand
+    return None
+
+
+def ensure_server(args) -> Path:
+    srv = find_server()
+    if srv is not None and not args.rebuild:
+        return srv
+    if args.no_build:
+        raise SystemExit("llama-server not built and --no-build was given (run without it or build manually)")
+
+    cmake = find_cmake()
+    if cmake is None:
+        raise SystemExit("cmake not found - install CMake or Visual Studio Build Tools")
+
+    use_cuda = (not args.no_cuda) and (
+        shutil.which("nvcc") is not None or bool(os.environ.get("CUDA_PATH")))
+
+    print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
+    cfg = [str(cmake), "-S", str(ROOT), "-B", str(ROOT / "build"),
+           "-DCMAKE_BUILD_TYPE=Release",
+           "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
+           "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
+
+    if os.name == "nt":
+        vcv = find_vcvars()
+        if vcv is None:
+            raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
+        ninja = find_ninja()
+        if ninja is not None:
+            cfg += ["-G", "Ninja"]
+        cmdline = 'call "%s" >nul && %s && "%s" --build "%s" --target llama-server' % (
+            vcv, subprocess.list2cmdline(cfg), cmake, ROOT / "build")
+        r = subprocess.run(["cmd", "/c", cmdline])
+    else:
+        if shutil.which("ninja"):
+            cfg += ["-G", "Ninja"]
+        r = subprocess.run(cfg)
+        if r.returncode == 0:
+            r = subprocess.run([str(cmake), "--build", str(ROOT / "build"), "--target", "llama-server"])
+    if r.returncode != 0:
+        raise SystemExit("build of llama-server failed")
+    srv = find_server()
+    if srv is None:
+        raise SystemExit("build finished but llama-server was not found under build/bin")
+    print("[build] llama-server ready:", srv)
+    return srv
+
+
+# ----------------------------------------------------------------------------- model download
 
 def http_json(url: str, payload: dict | None = None, method: str | None = None, timeout: float = 600.0):
     data = None
@@ -115,6 +187,124 @@ def http_json(url: str, payload: dict | None = None, method: str | None = None, 
         return e.code, e.read().decode("utf-8", errors="replace")
     except Exception as e:
         return 502, json.dumps({"error": str(e)})
+
+
+def find_local_model(explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit)
+        if not p.is_absolute():
+            p = ROOT / p
+        if not p.exists():
+            raise SystemExit("model not found: %s" % p)
+        return p
+    models = sorted((ROOT / "models").glob("*.gguf")) if (ROOT / "models").is_dir() else []
+    models = [m for m in models if "mmproj" not in m.name.lower()]
+    if not models:
+        return None
+    for m in models:
+        if "deepseek" in m.name.lower():
+            return m
+    return models[0]
+
+
+def hf_pick_file(repo: str, quant: str) -> str:
+    url = "https://huggingface.co/api/models/%s" % repo
+    req = urllib.request.Request(url, headers={"User-Agent": "AiEngine-GuiStart"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        info = json.loads(r.read().decode("utf-8"))
+    files = [s.get("rfilename", "") for s in info.get("siblings", [])]
+    ggufs = [f for f in files if f.endswith(".gguf") and "mmproj" not in f.lower()]
+    if not ggufs:
+        raise SystemExit("no gguf files in %s" % repo)
+    hit = [f for f in ggufs if quant.lower() in f.lower()]
+    if hit:
+        return hit[0]
+    print("[model] %s not found in repo, using %s" % (quant, ggufs[0]))
+    return ggufs[0]
+
+
+def download_file(url: str, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "AiEngine-GuiStart"})
+    print("[model] downloading %s" % url)
+    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        last_print = 0
+        while True:
+            chunk = r.read(4 * 1024 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            got += len(chunk)
+            if got - last_print >= 250 * 1024 * 1024 or (total and got == total):
+                last_print = got
+                if total:
+                    print("[model]   %.0f / %.0f MB (%.0f%%)" % (got / 1e6, total / 1e6, 100.0 * got / total))
+                else:
+                    print("[model]   %.0f MB" % (got / 1e6))
+    tmp.replace(dest)
+    print("[model] saved", dest)
+
+
+def ensure_model(args) -> Path:
+    m = find_local_model(args.model)
+    if m is not None:
+        return m
+    if args.no_download:
+        raise SystemExit("no model found in ./models and --no-download was given - pass --model path/to/model.gguf")
+    fname = args.hf_file or hf_pick_file(args.hf_repo, args.quant)
+    dest = ROOT / "models" / fname
+    download_file("https://huggingface.co/%s/resolve/main/%s" % (args.hf_repo, fname), dest)
+    return dest
+
+
+def find_table(model: Path, explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit)
+        if not p.is_absolute():
+            p = ROOT / p
+        return p if p.exists() else None
+    for cand in (model.with_suffix(".affect.bin"), model.parent / (model.stem + ".affect.bin")):
+        if cand.exists():
+            return cand
+    return None
+
+
+def ensure_table(model: Path, args) -> Path | None:
+    t = find_table(model, args.table)
+    if t is not None:
+        return t
+    script = ROOT / "scripts" / "build_affect_table.py"
+    if args.no_table or not script.exists():
+        return None
+    # the builder needs numpy; try to install it if missing
+    chk = subprocess.run([sys.executable, "-c", "import numpy"], capture_output=True)
+    if chk.returncode != 0:
+        print("[table] numpy missing, trying: pip install numpy")
+        subprocess.run([sys.executable, "-m", "pip", "install", "--user", "numpy"])
+    out = model.with_suffix(".affect.bin")
+    print("[table] building %s" % out)
+    r = subprocess.run([sys.executable, str(script), "--model", str(model), "--out", str(out)])
+    if r.returncode != 0 or not out.exists():
+        print("[table] WARN: affect table build failed - the engine will run without a table")
+        return None
+    return out
+
+
+def wait_health(base: str, proc: subprocess.Popen | None, timeout: float = 300.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise SystemExit("llama-server exited early (code %s)" % proc.returncode)
+        try:
+            with urllib.request.urlopen(base + "/health", timeout=2.0) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.5)
+    raise SystemExit("llama-server did not become ready in time")
 
 
 INDEX_HTML = r"""<!doctype html>
@@ -145,10 +335,8 @@ INDEX_HTML = r"""<!doctype html>
   .row { display: grid; grid-template-columns: 96px 1fr 34px; gap: 6px; align-items: center; margin: 2px 0; }
   .bar { height: 9px; background: #1a242e; border-radius: 3px; overflow: hidden; }
   .bar > i { display: block; height: 100%; width: 0%; background: #3d8bd4; }
-  .bar.neg > i { background: #d45c5c; }
   .val { text-align: right; color: #93a7ba; }
   .note { color: #8a9b86; margin: 6px 0; white-space: pre-wrap; }
-  .err { color: #d98a8a; white-space: pre-wrap; }
   @media (max-width: 860px) { .wrap { flex-direction: column; } .side { width: auto; flex: 0 0 auto; border-left: 0; border-top: 1px solid #23303c; } }
 </style>
 </head>
@@ -177,9 +365,7 @@ INDEX_HTML = r"""<!doctype html>
 <script>
 let history = [];
 let busy = false;
-
 function el(id) { return document.getElementById(id); }
-
 function addMsg(cls, text) {
   const d = document.createElement("div");
   d.className = "msg " + cls;
@@ -188,7 +374,6 @@ function addMsg(cls, text) {
   el("log").scrollTop = el("log").scrollHeight;
   return d;
 }
-
 function makeBars(container, names, prefix) {
   const root = el(container);
   root.innerHTML = "";
@@ -199,7 +384,6 @@ function makeBars(container, names, prefix) {
     root.appendChild(row);
   }
 }
-
 function setBars(names, prefix, obj) {
   if (!obj) return;
   for (const n of names) {
@@ -211,7 +395,6 @@ function setBars(names, prefix, obj) {
     if (val) val.textContent = v.toFixed(2);
   }
 }
-
 async function refreshConfig() {
   const r = await fetch("/api/config");
   const c = await r.json();
@@ -219,7 +402,6 @@ async function refreshConfig() {
   makeBars("chem", c.chemicals, "chem-");
   el("head").textContent = "AiEngine affect console  |  model: " + c.model + "  |  beta=" + c.beta + "  temp_k=" + c.temp_k;
 }
-
 async function refreshAffect() {
   try {
     const r = await fetch("/api/affect");
@@ -239,7 +421,6 @@ async function refreshAffect() {
     el("s-aff").textContent = "error";
   }
 }
-
 async function send() {
   if (busy) return;
   const inp = el("input");
@@ -282,20 +463,16 @@ async function send() {
   el("log").scrollTop = el("log").scrollHeight;
   refreshAffect();
 }
-
 function resetChat() {
   history = [];
   el("log").innerHTML = "";
   refreshAffect();
 }
-
 el("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
 });
-
 const EMOTIONS = __EMOTIONS__;
 const CHEMICALS = __CHEMICALS__;
-
 refreshConfig().then(() => refreshAffect());
 setInterval(refreshAffect, 2500);
 </script>
@@ -360,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
                     "note": "llama-server has no /affect endpoint yet (phase 2 of the affect plan)",
                 }).encode())
             else:
-                self._send(200, json.dumps({"available": False, "note": f"/affect returned {code}: {body[:200]}"}).encode())
+                self._send(200, json.dumps({"available": False, "note": "/affect returned %s: %s" % (code, body[:200])}).encode())
             return
         self._send(404, b'{"error":"not found"}')
 
@@ -389,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="AiEngine launcher + affect GUI")
-    ap.add_argument("--model", help="path to model gguf (default: pick from models/)")
+    ap.add_argument("--model", help="path to model gguf (default: pick from models/ or download)")
     ap.add_argument("--server", help="path to llama-server executable")
     ap.add_argument("--server-port", type=int, default=8080)
     ap.add_argument("--gui-port", type=int, default=8077)
@@ -398,21 +575,35 @@ def main() -> int:
     ap.add_argument("--no-gpu", action="store_true", help="run CPU only (-ngl 0)")
     ap.add_argument("--beta", type=float, default=0.5, help="affect logit bias strength (0 = off)")
     ap.add_argument("--temp-k", type=float, default=0.5, help="affect temperature modulation")
-    ap.add_argument("--gain", type=float, default=0.5, help="affect stimulus gain")
+    ap.add_argument("--gain", type=float, default=1.0, help="affect stimulus gain")
     ap.add_argument("--clamp", type=float, default=1.5, help="affect max abs logit bias")
     ap.add_argument("--table", help="affect table .bin (default: next to the model)")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-start-server", action="store_true", help="connect to an already running llama-server")
+    ap.add_argument("--no-build", action="store_true", help="never build llama-server")
+    ap.add_argument("--rebuild", action="store_true", help="force a rebuild of llama-server")
+    ap.add_argument("--no-cuda", action="store_true", help="never enable CUDA in the build")
+    ap.add_argument("--no-download", action="store_true", help="never download a model")
+    ap.add_argument("--no-table", action="store_true", help="never build the affect table")
+    ap.add_argument("--setup-only", action="store_true", help="build + model + table only, do not start")
+    ap.add_argument("--hf-repo", default=HF_DEFAULT_REPO, help="Hugging Face repo for the model download")
+    ap.add_argument("--hf-file", help="exact file name in --hf-repo (default: pick by --quant)")
+    ap.add_argument("--quant", default="Q4_K_M", help="quant marker to pick the file (default Q4_K_M)")
     args = ap.parse_args()
 
-    server_url = f"http://127.0.0.1:{args.server_port}"
+    server_url = "http://127.0.0.1:%d" % args.server_port
     proc = None
     ngl = 0 if args.no_gpu else args.ngl
+    model = None
+    table = None
 
     if not args.no_start_server:
-        server_exe = Path(args.server) if args.server else find_server()
-        model = find_model(args.model)
-        table = find_table(model, args.table)
+        server_exe = Path(args.server) if args.server else ensure_server(args)
+        model = ensure_model(args)
+        table = ensure_table(model, args)
+        if args.setup_only:
+            print("[setup] done: server=%s model=%s table=%s" % (server_exe, model, table))
+            return 0
 
         cmd = [str(server_exe), "-m", str(model),
                "--port", str(args.server_port),
@@ -428,16 +619,12 @@ def main() -> int:
         wait_health(server_url, proc)
         print("llama-server ready at", server_url)
     else:
-        model = Path(args.model) if args.model else Path("")
         print("using already running server at", server_url)
 
-    gui_url = f"http://127.0.0.1:{args.gui_port}/"
-    stop_event = threading.Event()
-
-    httpd_holder = {}
+    gui_url = "http://127.0.0.1:%d/" % args.gui_port
+    httpd_holder: dict = {}
 
     def quit_all():
-        stop_event.set()
         try:
             httpd_holder["httpd"].shutdown()
         except Exception:

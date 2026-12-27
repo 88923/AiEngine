@@ -1,0 +1,59 @@
+# AiEngine affect tables (reference copy of src/llama-affect.cpp)
+# --- emotions ---
+# emotion<TAB>half_life_s<TAB>chemical=weight ... (release +, suppress -)
+joy	60	dopamine=0.7	serotonin=0.5	endorphin=0.4	oxytocin=0.2
+sadness	600	dynorphin=0.6	crh=0.4	dopamine=-0.6	serotonin=-0.4
+anger	180	noradrenaline=0.8	dopamine=0.3	serotonin=-0.6	gaba=-0.4
+fear	120	crh=0.8	adrenaline=0.7	cortisol=0.5	gaba=-0.3
+anxiety	300	crh=0.6	cortisol=0.6	noradrenaline=0.4
+disgust	240	noradrenaline=0.4	cortisol=0.3
+surprise	20	adrenaline=0.5	noradrenaline=0.4	dopamine=0.3	acetylcholine=0.3
+curiosity	60	dopamine=0.6	acetylcholine=0.5	orexin=0.4
+excitement	45	dopamine=0.6	adrenaline=0.5	noradrenaline=0.5
+affection	600	oxytocin=0.8	vasopressin=0.5	cortisol=-0.4
+gratitude	120	oxytocin=0.5	serotonin=0.4	dopamine=0.3
+pride	180	dopamine=0.5	serotonin=0.4	testosterone=0.4
+shame	240	cortisol=0.6	serotonin=-0.3	dynorphin=0.3	gaba=-0.2
+guilt	300	cortisol=0.5	serotonin=-0.3	crh=0.3
+hope	300	dopamine=0.4	serotonin=0.4	orexin=0.3
+calm	60	gaba=0.7	serotonin=0.5	noradrenaline=-0.5
+boredom	120	adenosine=0.6	dopamine=-0.3	orexin=-0.3
+loneliness	420	cortisol=0.4	dynorphin=0.4	oxytocin=-0.5	vasopressin=-0.3
+envy	300	noradrenaline=0.3	cortisol=0.3	dopamine=-0.2
+amusement	30	dopamine=0.5	endorphin=0.4	serotonin=0.3	oxytocin=0.2
+embarrassment	60	noradrenaline=0.5	cortisol=0.4	histamine=0.3	serotonin=-0.2
+
+# --- chemicals ---
+# chemical<TAB>half_life_s<TAB>baseline
+dopamine	20	0.40
+serotonin	60	0.50
+noradrenaline	15	0.30
+adrenaline	30	0.15
+cortisol	300	0.20
+oxytocin	120	0.30
+endorphin	30	0.20
+gaba	20	0.40
+glutamate	15	0.40
+acetylcholine	20	0.40
+testosterone	180	0.30
+melatonin	600	0.20
+vasopressin	180	0.20
+endocannabinoid	30	0.30
+dynorphin	120	0.10
+npy	120	0.40
+crh	15	0.10
+adenosine	600	0.20
+orexin	60	0.40
+glucose	600	0.60
+cytokines	300	0.10
+bdnf	3600	0.40
+histamine	60	0.20
+prolactin	120	0.20
+
+# --- source gains ---
+# input 1.00  classifier 0.80  thought 0.35  output 0.50  empathy 0.30  memory 0.25  self_appraise 0.30
+# --- chemical interactions (from -> to, rate/s) ---
+# dopamine->noradrenaline .05, noradrenaline->adrenaline .05, crh->cortisol .05,
+# cortisol->serotonin -.03, cortisol->dopamine -.03, oxytocin->cortisol -.04, npy->crh -.04,
+# gaba->glutamate -.05, gaba->noradrenaline -.05, endorphin->crh -.03, serotonin->noradrenaline -.04,
+# cytokines->dopamine -.03, cytokines->serotonin -.03, dynorphin->serotonin -.03, adenosine->orexin -.02

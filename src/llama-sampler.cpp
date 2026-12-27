@@ -3,6 +3,7 @@
 #include "llama-impl.h"
 #include "llama-vocab.h"
 #include "llama-grammar.h"
+#include "llama-affect.h"
 
 #include "ggml-cpp.h"
 
@@ -4383,30 +4384,22 @@ void llama_perf_sampler_reset(struct llama_sampler * chain) {
 
 // affect
 
-// engine-level affect state: the state lives inside the sampler, is updated from the accepted
-// tokens (through a per-token affect table), decays over time towards a baseline, and biases
-// the logits of the candidate tokens. no prompt tokens are involved.
+// engine-level affect sampler: the state (21 emotions + 24 chemicals, see llama-affect.h) lives
+// inside the sampler, is updated from the accepted tokens (per-token emotion stimulus table),
+// decays over time, releases chemicals from the emotions, and biases the logits of the candidate
+// tokens. no prompt tokens are involved.
 
 struct llama_sampler_affect {
     int32_t n_vocab = 0;
-    std::vector<float> token_affect; // [n_vocab * 3]: valence, arousal, dominance
+    std::vector<uint16_t> token_affect; // [n_vocab * LLAMA_AFFECT_N_EMOTIONS] fp16
 
-    float beta         = 0.0f;
-    float gain         = 0.0f;
-    float half_life    = 0.0f;
-    float clamp        = 0.0f;
-    float temp_arousal = 0.0f;
+    float beta   = 0.0f;
+    float temp_k = 0.0f;
+    float gain   = 1.0f;
+    float clamp  = 0.0f;
     bool  update_from_tokens = true;
 
-    float valence   = 0.0f;
-    float arousal   = 0.0f;
-    float dominance = 0.0f;
-
-    float baseline_valence   = 0.0f;
-    float baseline_arousal   = 0.0f;
-    float baseline_dominance = 0.0f;
-
-    int64_t t_last_us = 0;
+    struct llama_affect affect = {};
 };
 
 static int64_t llama_sampler_affect_now_us() {
@@ -4414,25 +4407,10 @@ static int64_t llama_sampler_affect_now_us() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-static float llama_sampler_affect_clamp(float v) {
-    return std::max(-1.0f, std::min(1.0f, v));
-}
-
-static void llama_sampler_affect_decay(struct llama_sampler_affect * ctx) {
-    const int64_t now = llama_sampler_affect_now_us();
-    if (ctx->t_last_us == 0) {
-        ctx->t_last_us = now;
-        return;
-    }
-
-    const float dt = (float) (now - ctx->t_last_us) * 1e-6f;
-    ctx->t_last_us = now;
-
-    if (ctx->half_life > 0.0f && dt > 0.0f) {
-        const float k = powf(0.5f, dt / ctx->half_life);
-        ctx->valence   = ctx->baseline_valence   + (ctx->valence   - ctx->baseline_valence)   * k;
-        ctx->arousal   = ctx->baseline_arousal   + (ctx->arousal   - ctx->baseline_arousal)   * k;
-        ctx->dominance = ctx->baseline_dominance + (ctx->dominance - ctx->baseline_dominance) * k;
+static void llama_sampler_affect_load_stimulus(const struct llama_sampler_affect * ctx, llama_token token, float * stimulus) {
+    const uint16_t * row = &ctx->token_affect[(size_t) token * LLAMA_AFFECT_N_EMOTIONS];
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        stimulus[e] = ggml_fp16_to_fp32(row[e]);
     }
 }
 
@@ -4443,38 +4421,42 @@ static const char * llama_sampler_affect_name(const struct llama_sampler * /*smp
 static void llama_sampler_affect_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
     auto * ctx = (llama_sampler_affect *) smpl->ctx;
 
-    llama_sampler_affect_decay(ctx);
+    llama_affect_tick(&ctx->affect, llama_sampler_affect_now_us());
 
-    // arousal -> temperature modulation (inverse temperature scaling)
-    if (ctx->temp_arousal != 0.0f && ctx->arousal != 0.0f) {
-        const float scale = 1.0f / std::max(0.5f, std::min(1.5f, 1.0f + ctx->temp_arousal * ctx->arousal));
-        for (size_t i = 0; i < cur_p->size; ++i) {
-            cur_p->data[i].logit *= scale;
+    // charge -> temperature: scale the logits before the temperature node of the chain
+    if (ctx->temp_k != 0.0f) {
+        const float scale = 1.0f / llama_affect_temperature_scale(&ctx->affect, ctx->temp_k);
+        if (scale != 1.0f) {
+            for (size_t i = 0; i < cur_p->size; ++i) {
+                cur_p->data[i].logit *= scale;
+            }
+            cur_p->sorted = false;
         }
-        cur_p->sorted = false;
     }
 
-    if (ctx->beta == 0.0f || ctx->token_affect.empty()) {
+    if (ctx->beta == 0.0f || ctx->token_affect.empty() || !llama_affect_has_deviation(&ctx->affect)) {
         return;
     }
 
-    const float v = ctx->valence;
-    const float a = ctx->arousal;
-    const float d = ctx->dominance;
+    const auto & emo = ctx->affect.state.emotions;
 
-    if (v == 0.0f && a == 0.0f && d == 0.0f) {
-        return;
-    }
-
+    // emotion-congruent token bias: beta * dot(emotions, token row)
     for (size_t i = 0; i < cur_p->size; ++i) {
         const llama_token id = cur_p->data[i].id;
         if (id < 0 || id >= ctx->n_vocab) {
             continue;
         }
 
-        const float * ta = &ctx->token_affect[(size_t) id * 3];
+        const uint16_t * row = &ctx->token_affect[(size_t) id * LLAMA_AFFECT_N_EMOTIONS];
 
-        float bias = ctx->beta * (v * ta[0] + a * ta[1] + d * ta[2]);
+        float dot = 0.0f;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            if (emo[e] > 0.0f) {
+                dot += emo[e] * ggml_fp16_to_fp32(row[e]);
+            }
+        }
+
+        float bias = ctx->beta * dot;
         if (ctx->clamp > 0.0f) {
             bias = std::max(-ctx->clamp, std::min(ctx->clamp, bias));
         }
@@ -4488,29 +4470,27 @@ static void llama_sampler_affect_apply(struct llama_sampler * smpl, llama_token_
 static void llama_sampler_affect_accept(struct llama_sampler * smpl, llama_token token) {
     auto * ctx = (llama_sampler_affect *) smpl->ctx;
 
-    llama_sampler_affect_decay(ctx);
+    llama_affect_tick(&ctx->affect, llama_sampler_affect_now_us());
 
-    if (!ctx->update_from_tokens || ctx->gain == 0.0f || ctx->token_affect.empty()) {
+    if (!ctx->update_from_tokens || ctx->token_affect.empty()) {
         return;
     }
     if (token < 0 || token >= ctx->n_vocab) {
         return;
     }
 
-    const float * ta = &ctx->token_affect[(size_t) token * 3];
+    float stimulus[LLAMA_AFFECT_N_EMOTIONS];
+    llama_sampler_affect_load_stimulus(ctx, token, stimulus);
 
-    ctx->valence   = llama_sampler_affect_clamp(ctx->valence   + ctx->gain * ta[0]);
-    ctx->arousal   = llama_sampler_affect_clamp(ctx->arousal   + ctx->gain * ta[1]);
-    ctx->dominance = llama_sampler_affect_clamp(ctx->dominance + ctx->gain * ta[2]);
+    // thinking tokens and answer tokens both go through here (self-generated emotions)
+    llama_affect_observe(&ctx->affect, stimulus, ctx->affect.self_source, ctx->gain);
 }
 
 static void llama_sampler_affect_reset(struct llama_sampler * smpl) {
     auto * ctx = (llama_sampler_affect *) smpl->ctx;
 
-    ctx->valence   = ctx->baseline_valence;
-    ctx->arousal   = ctx->baseline_arousal;
-    ctx->dominance = ctx->baseline_dominance;
-    ctx->t_last_us = llama_sampler_affect_now_us();
+    llama_affect_reset(&ctx->affect);
+    ctx->affect.t_last_us = llama_sampler_affect_now_us();
 }
 
 static void llama_sampler_affect_free(struct llama_sampler * smpl) {
@@ -4543,32 +4523,48 @@ static struct llama_sampler * llama_sampler_affect_clone(const struct llama_samp
     );
 }
 
+static bool llama_sampler_is_affect(const struct llama_sampler * smpl) {
+    return smpl != nullptr && smpl->iface == &llama_sampler_affect_i;
+}
+
 struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_params * params) {
     auto * ctx = new llama_sampler_affect();
+
+    const int64_t now = llama_sampler_affect_now_us();
 
     if (params != nullptr) {
         ctx->n_vocab = std::max(0, params->n_vocab);
         if (params->token_affect != nullptr && ctx->n_vocab > 0) {
-            ctx->token_affect.assign(params->token_affect, params->token_affect + (size_t) ctx->n_vocab * 3);
+            ctx->token_affect.assign(params->token_affect,
+                    params->token_affect + (size_t) ctx->n_vocab * LLAMA_AFFECT_N_EMOTIONS);
         }
 
         ctx->beta               = params->beta;
-        ctx->gain               = params->gain;
-        ctx->half_life          = params->half_life;
+        ctx->temp_k             = params->temp_k;
+        ctx->gain               = params->gain > 0.0f ? params->gain : 1.0f;
         ctx->clamp              = params->clamp;
-        ctx->temp_arousal       = params->temp_arousal;
         ctx->update_from_tokens = params->update_from_tokens;
 
-        ctx->valence   = llama_sampler_affect_clamp(params->state.valence);
-        ctx->arousal   = llama_sampler_affect_clamp(params->state.arousal);
-        ctx->dominance = llama_sampler_affect_clamp(params->state.dominance);
+        llama_affect_init(&ctx->affect, now, params->self_source);
 
-        ctx->baseline_valence   = llama_sampler_affect_clamp(params->baseline.valence);
-        ctx->baseline_arousal   = llama_sampler_affect_clamp(params->baseline.arousal);
-        ctx->baseline_dominance = llama_sampler_affect_clamp(params->baseline.dominance);
+        // an all-zero state means "default": emotions 0, chemicals at their baseline
+        bool all_zero = true;
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            if (params->state.emotions[e] != 0.0f) {
+                all_zero = false;
+            }
+        }
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            if (params->state.chemicals[c] != 0.0f) {
+                all_zero = false;
+            }
+        }
+        if (!all_zero) {
+            ctx->affect.state = params->state;
+        }
+    } else {
+        llama_affect_init(&ctx->affect, now, LLAMA_AFFECT_SOURCE_OUTPUT);
     }
-
-    ctx->t_last_us = llama_sampler_affect_now_us();
 
     return llama_sampler_init(
         /* .iface = */ &llama_sampler_affect_i,
@@ -4576,31 +4572,82 @@ struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_param
     );
 }
 
-bool llama_sampler_affect_get_state(const struct llama_sampler * smpl, struct llama_affect_state * state) {
-    if (smpl == nullptr || smpl->iface != &llama_sampler_affect_i || state == nullptr) {
-        return false;
-    }
-
-    const auto * ctx = (const llama_sampler_affect *) smpl->ctx;
-
-    state->valence   = ctx->valence;
-    state->arousal   = ctx->arousal;
-    state->dominance = ctx->dominance;
-
-    return true;
-}
-
-bool llama_sampler_affect_set_state(struct llama_sampler * smpl, const struct llama_affect_state * state) {
-    if (smpl == nullptr || smpl->iface != &llama_sampler_affect_i || state == nullptr) {
+bool llama_sampler_affect_observe(struct llama_sampler * smpl, const llama_token * tokens, size_t n_tokens, int32_t source) {
+    if (!llama_sampler_is_affect(smpl)) {
         return false;
     }
 
     auto * ctx = (llama_sampler_affect *) smpl->ctx;
 
-    ctx->valence   = llama_sampler_affect_clamp(state->valence);
-    ctx->arousal   = llama_sampler_affect_clamp(state->arousal);
-    ctx->dominance = llama_sampler_affect_clamp(state->dominance);
-    ctx->t_last_us = llama_sampler_affect_now_us();
+    llama_affect_tick(&ctx->affect, llama_sampler_affect_now_us());
+
+    if (tokens != nullptr && !ctx->token_affect.empty()) {
+        float stimulus[LLAMA_AFFECT_N_EMOTIONS];
+        for (size_t i = 0; i < n_tokens; ++i) {
+            const llama_token t = tokens[i];
+            if (t < 0 || t >= ctx->n_vocab) {
+                continue;
+            }
+            llama_sampler_affect_load_stimulus(ctx, t, stimulus);
+            llama_affect_observe(&ctx->affect, stimulus, source, ctx->gain);
+        }
+    }
+
+    return true;
+}
+
+bool llama_sampler_affect_apply_event(struct llama_sampler * smpl, const float * stimulus, int32_t source) {
+    if (!llama_sampler_is_affect(smpl)) {
+        return false;
+    }
+
+    auto * ctx = (llama_sampler_affect *) smpl->ctx;
+
+    llama_affect_tick(&ctx->affect, llama_sampler_affect_now_us());
+    llama_affect_observe(&ctx->affect, stimulus, source, ctx->gain);
+
+    return true;
+}
+
+bool llama_sampler_affect_set_source(struct llama_sampler * smpl, int32_t source) {
+    if (!llama_sampler_is_affect(smpl)) {
+        return false;
+    }
+
+    ((llama_sampler_affect *) smpl->ctx)->affect.self_source = source;
+
+    return true;
+}
+
+bool llama_sampler_affect_get_state(const struct llama_sampler * smpl, struct llama_affect_state * state) {
+    if (!llama_sampler_is_affect(smpl) || state == nullptr) {
+        return false;
+    }
+
+    *state = ((const llama_sampler_affect *) smpl->ctx)->affect.state;
+
+    return true;
+}
+
+bool llama_sampler_affect_set_state(struct llama_sampler * smpl, const struct llama_affect_state * state) {
+    if (!llama_sampler_is_affect(smpl) || state == nullptr) {
+        return false;
+    }
+
+    auto * ctx = (llama_sampler_affect *) smpl->ctx;
+
+    ctx->affect.state      = *state;
+    ctx->affect.t_last_us  = llama_sampler_affect_now_us();
+
+    return true;
+}
+
+bool llama_sampler_affect_get_charge(const struct llama_sampler * smpl, float * charge) {
+    if (!llama_sampler_is_affect(smpl) || charge == nullptr) {
+        return false;
+    }
+
+    *charge = llama_affect_charge(&((const llama_sampler_affect *) smpl->ctx)->affect);
 
     return true;
 }

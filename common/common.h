@@ -269,18 +269,11 @@ struct common_params_sampling {
 
     // engine-level affect sampler ("feelings" inside the inference loop)
     float   affect_beta              = 0.0f;   // logit bias strength (0.0 = disabled)
-    float   affect_gain              = 0.02f;  // state update gain per accepted token
-    float   affect_half_life         = 300.0f; // seconds until the state decays halfway to baseline (<= 0.0 = no decay)
+    float   affect_gain              = 1.0f;   // global stimulus gain multiplier
     float   affect_clamp             = 1.5f;   // max absolute logit bias per token (<= 0.0 = no clamp)
-    float   affect_temp              = 0.0f;   // arousal -> temperature modulation strength (0.0 = disabled)
-    float   affect_valence           = 0.0f;   // initial state
-    float   affect_arousal           = 0.0f;
-    float   affect_dominance         = 0.0f;
-    float   affect_baseline_valence   = 0.0f;  // state that decay converges to
-    float   affect_baseline_arousal   = 0.0f;
-    float   affect_baseline_dominance = 0.0f;
+    float   affect_temp              = 0.0f;   // charge -> temperature modulation strength (0.0 = disabled)
     bool    affect_update            = true;   // update the state from accepted tokens
-    std::string affect_table;                  // path to the token affect table (float32 [n_vocab * 3])
+    std::string affect_table;                  // path to the token affect table (float16 [n_vocab * 21])
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

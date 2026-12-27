@@ -193,11 +193,11 @@ std::string common_params_sampling::print() const {
             mirostat, mirostat_eta, mirostat_tau, adaptive_target, adaptive_decay);
 
     return std::string(result) + string_format(
-            "\n\taffect_beta = %.3f, affect_gain = %.3f, affect_half_life = %.1f, affect_temp = %.3f, affect_table = %s",
-            affect_beta, affect_gain, affect_half_life, affect_temp, affect_table.c_str());
+            "\n\taffect_beta = %.3f, affect_gain = %.3f, affect_temp = %.3f, affect_clamp = %.3f, affect_table = %s",
+            affect_beta, affect_gain, affect_temp, affect_clamp, affect_table.c_str());
 }
 
-static std::vector<float> common_load_affect_table(const std::string & path, int32_t n_vocab) {
+static std::vector<uint16_t> common_load_affect_table(const std::string & path, int32_t n_vocab) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) {
         throw std::runtime_error("failed to open affect table: " + path);
@@ -206,16 +206,16 @@ static std::vector<float> common_load_affect_table(const std::string & path, int
     const std::streamsize n_bytes = f.tellg();
     f.seekg(0, std::ios::beg);
 
-    const size_t n_expected = (size_t) n_vocab * 3;
+    const size_t n_expected = (size_t) n_vocab * LLAMA_AFFECT_N_EMOTIONS;
 
-    if (n_bytes != (std::streamsize) (n_expected * sizeof(float))) {
+    if (n_bytes != (std::streamsize) (n_expected * sizeof(uint16_t))) {
         throw std::runtime_error(
                 "affect table size mismatch: got " + std::to_string(n_bytes) +
-                " bytes, expected " + std::to_string(n_expected * sizeof(float)) +
-                " for n_vocab = " + std::to_string(n_vocab));
+                " bytes, expected " + std::to_string(n_expected * sizeof(uint16_t)) +
+                " for n_vocab = " + std::to_string(n_vocab) + " (float16 [n_vocab * 21])");
     }
 
-    std::vector<float> table(n_expected);
+    std::vector<uint16_t> table(n_expected);
     if (!f.read(reinterpret_cast<char *>(table.data()), n_bytes)) {
         throw std::runtime_error("failed to read affect table: " + path);
     }
@@ -392,7 +392,7 @@ struct common_sampler * common_sampler_init(
         auto make_affect_sampler = [&]() -> llama_sampler * {
             const int32_t n_vocab = llama_vocab_n_tokens(vocab);
 
-            std::vector<float> token_affect;
+            std::vector<uint16_t> token_affect;
             if (!params.affect_table.empty()) {
                 token_affect = common_load_affect_table(params.affect_table, n_vocab);
             }
@@ -401,19 +401,17 @@ struct common_sampler * common_sampler_init(
             aparams.n_vocab            = n_vocab;
             aparams.token_affect       = token_affect.empty() ? nullptr : token_affect.data();
             aparams.beta               = params.affect_beta;
+            aparams.temp_k             = params.affect_temp;
             aparams.gain               = params.affect_gain;
-            aparams.half_life          = params.affect_half_life;
             aparams.clamp              = params.affect_clamp;
-            aparams.temp_arousal       = params.affect_temp;
             aparams.update_from_tokens = params.affect_update;
-            aparams.state              = { params.affect_valence, params.affect_arousal, params.affect_dominance };
-            aparams.baseline           = { params.affect_baseline_valence, params.affect_baseline_arousal, params.affect_baseline_dominance };
+            aparams.self_source        = LLAMA_AFFECT_SOURCE_OUTPUT;
 
             auto * smpl_affect = llama_sampler_init_affect(&aparams);
 
-            LOG_INF("%s: affect sampler enabled: beta = %.3f, gain = %.3f, half_life = %.1fs, temp = %.3f, state = [%.2f, %.2f, %.2f]\n",
-                    __func__, aparams.beta, aparams.gain, aparams.half_life, aparams.temp_arousal,
-                    aparams.state.valence, aparams.state.arousal, aparams.state.dominance);
+            LOG_INF("%s: affect sampler enabled: beta = %.3f, gain = %.3f, temp_k = %.3f, clamp = %.3f, table = %s\n",
+                    __func__, aparams.beta, aparams.gain, aparams.temp_k, aparams.clamp,
+                    params.affect_table.empty() ? "(none)" : params.affect_table.c_str());
 
             return smpl_affect;
         };
@@ -1262,4 +1260,51 @@ void common_sampling_add_grammar_triggers(common_params_sampling & sampling, con
     if (sampling.grammar_lazy && sampling.grammar_triggers.empty()) {
         throw std::runtime_error("Error: no triggers set for lazy grammar!");
     }
+}
+
+// affect helpers: find the affect node in the sampler chain
+
+static llama_sampler * common_sampler_find_affect(struct common_sampler * gsmpl) {
+    if (!gsmpl || gsmpl->chain == nullptr) {
+        return nullptr;
+    }
+    const int n = llama_sampler_chain_n(gsmpl->chain);
+    for (int i = 0; i < n; ++i) {
+        llama_sampler * node = llama_sampler_chain_get(gsmpl->chain, i);
+        float charge = 0.0f;
+        if (llama_sampler_affect_get_charge(node, &charge)) {
+            return node;
+        }
+    }
+    return nullptr;
+}
+
+bool common_sampler_affect_observe(struct common_sampler * gsmpl, const llama_token * tokens, size_t n_tokens, int32_t source) {
+    llama_sampler * node = common_sampler_find_affect(gsmpl);
+    return llama_sampler_affect_observe(node, tokens, n_tokens, source);
+}
+
+bool common_sampler_affect_apply_event(struct common_sampler * gsmpl, const float * stimulus, int32_t source) {
+    llama_sampler * node = common_sampler_find_affect(gsmpl);
+    return llama_sampler_affect_apply_event(node, stimulus, source);
+}
+
+bool common_sampler_affect_set_source(struct common_sampler * gsmpl, int32_t source) {
+    llama_sampler * node = common_sampler_find_affect(gsmpl);
+    return llama_sampler_affect_set_source(node, source);
+}
+
+bool common_sampler_affect_get_state(const struct common_sampler * gsmpl, llama_affect_state * state) {
+    llama_sampler * node = common_sampler_find_affect(const_cast<common_sampler *>(gsmpl));
+    return llama_sampler_affect_get_state(node, state);
+}
+
+bool common_sampler_affect_set_state(struct common_sampler * gsmpl, const llama_affect_state * state) {
+    llama_sampler * node = common_sampler_find_affect(gsmpl);
+    return llama_sampler_affect_set_state(node, state);
+}
+
+bool common_sampler_affect_get_charge(const struct common_sampler * gsmpl, float * charge) {
+    llama_sampler * node = common_sampler_find_affect(const_cast<common_sampler *>(gsmpl));
+    return llama_sampler_affect_get_charge(node, charge);
 }

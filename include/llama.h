@@ -1547,31 +1547,59 @@ extern "C" {
     /// @details Dynamic temperature implementation (a.k.a. entropy) described in the paper https://arxiv.org/abs/2309.02772.
     LLAMA_API struct llama_sampler * llama_sampler_init_temp_ext   (float   t, float   delta, float exponent);
 
-    /// @details Engine-level affect state: a persistent 3-axis "feelings" state (valence, arousal, dominance)
-    /// that lives inside the inference loop. No prompt tokens are involved.
+#define LLAMA_AFFECT_N_EMOTIONS  21
+#define LLAMA_AFFECT_N_CHEMICALS 24
+
+    enum llama_affect_source {
+        LLAMA_AFFECT_SOURCE_INPUT = 0,
+        LLAMA_AFFECT_SOURCE_CLASSIFIER,
+        LLAMA_AFFECT_SOURCE_THOUGHT,
+        LLAMA_AFFECT_SOURCE_OUTPUT,
+        LLAMA_AFFECT_SOURCE_EMPATHY,
+        LLAMA_AFFECT_SOURCE_MEMORY,
+        LLAMA_AFFECT_SOURCE_SELF_APPRAISE,
+    };
+
+    /// @details Engine-level affect state: 21 emotions and 24 chemicals, all in [0, 1].
+    /// Lives inside the affect sampler; no prompt tokens are involved.
+    /// Emotions: joy, sadness, anger, fear, anxiety, disgust, surprise, curiosity,
+    /// excitement, affection, gratitude, pride, shame, guilt, hope, calm, boredom,
+    /// loneliness, envy, amusement, embarrassment.
+    /// Chemicals: dopamine, serotonin, noradrenaline, adrenaline, cortisol, oxytocin,
+    /// endorphin, gaba, glutamate, acetylcholine, testosterone, melatonin, vasopressin,
+    /// endocannabinoid, dynorphin, npy, crh, adenosine, orexin, glucose, cytokines, bdnf,
+    /// histamine, prolactin.
     struct llama_affect_state {
-        float valence;   // [-1.0, 1.0] unpleasant .. pleasant
-        float arousal;   // [-1.0, 1.0] calm .. energized
-        float dominance; // [-1.0, 1.0] submissive .. in control
+        float emotions [LLAMA_AFFECT_N_EMOTIONS];
+        float chemicals[LLAMA_AFFECT_N_CHEMICALS];
     };
 
     struct llama_affect_params {
-        int32_t n_vocab;             // vocabulary size of the model
-        const float * token_affect;  // optional, [n_vocab * 3]: valence, arousal, dominance per token; NULL = zero table
-        float beta;                  // logit bias strength (0.0 = no logit bias)
-        float gain;                  // state update gain per accepted token (0.0 = no update)
-        float half_life;             // seconds until the state decays halfway to baseline (<= 0.0 = no decay)
-        float clamp;                 // max absolute logit bias applied to a token (<= 0.0 = no clamp)
-        float temp_arousal;          // arousal -> temperature modulation strength (0.0 = disabled)
-        bool  update_from_tokens;    // update the state when tokens are accepted
-        struct llama_affect_state state;    // initial state
-        struct llama_affect_state baseline; // state that decay converges to
+        int32_t n_vocab;                  // vocabulary size of the model
+        const uint16_t * token_affect;    // optional [n_vocab * LLAMA_AFFECT_N_EMOTIONS] float16, NULL = zero table
+        float beta;                       // logit bias strength (0.0 = no logit bias)
+        float temp_k;                     // charge -> temperature modulation strength (0.0 = disabled)
+        float gain;                       // global stimulus gain multiplier (1.0 = default)
+        float clamp;                      // max absolute logit bias applied to a token (<= 0.0 = no clamp)
+        bool  update_from_tokens;         // appraise accepted tokens
+        int32_t self_source;              // source used for accepted tokens (THOUGHT or OUTPUT)
+        struct llama_affect_state state;  // initial state (all zeros = default: emotions 0, chemicals at baseline)
     };
 
-    /// @details Affect sampler: keeps the affect state inside the sampler, updates it from accepted
-    /// tokens through a per-token affect table, decays it over time, and biases the logits of the
-    /// candidate tokens according to the current state.
+    /// @details Affect sampler: keeps the affect state inside the sampler. It is updated from
+    /// accepted tokens (emotion stimulus through the per-token affect table), decays over time,
+    /// releases chemicals from the emotions and biases the logits according to the current state.
     LLAMA_API struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_params * params);
+
+    /// @details Appraise external tokens (e.g. the user message) into the affect state.
+    /// Returns false if the sampler is not an affect sampler.
+    LLAMA_API bool llama_sampler_affect_observe(struct llama_sampler * smpl, const llama_token * tokens, size_t n_tokens, int32_t source);
+
+    /// @details Appraise a precomputed stimulus vector (LLAMA_AFFECT_N_EMOTIONS floats, 0..1), e.g. from a classifier.
+    LLAMA_API bool llama_sampler_affect_apply_event(struct llama_sampler * smpl, const float * stimulus, int32_t source);
+
+    /// @details Set the source used to appraise the tokens accepted by the sampler (THOUGHT / OUTPUT).
+    LLAMA_API bool llama_sampler_affect_set_source(struct llama_sampler * smpl, int32_t source);
 
     /// @details Read the current affect state of a sampler created by llama_sampler_init_affect().
     /// Returns false if the sampler is not an affect sampler.
@@ -1580,6 +1608,9 @@ extern "C" {
     /// @details Overwrite the current affect state of a sampler created by llama_sampler_init_affect().
     /// Returns false if the sampler is not an affect sampler.
     LLAMA_API bool llama_sampler_affect_set_state(struct llama_sampler * smpl, const struct llama_affect_state * state);
+
+    /// @details Total emotional charge in [0, 1] (normalized excess over baseline).
+    LLAMA_API bool llama_sampler_affect_get_charge(const struct llama_sampler * smpl, float * charge);
 
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);

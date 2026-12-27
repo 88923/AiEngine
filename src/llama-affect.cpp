@@ -1,0 +1,291 @@
+#include "llama-affect.h"
+
+#include <algorithm>
+#include <cmath>
+
+// Default tables. All values are editable; data/emotions.tsv is the readable copy.
+// Times are in seconds.
+
+const llama_affect_emotion_info LLAMA_AFFECT_EMOTIONS[LLAMA_AFFECT_N_EMOTIONS] = {
+    { "joy",            60.0f  },
+    { "sadness",       600.0f  },
+    { "anger",         180.0f  },
+    { "fear",          120.0f  },
+    { "anxiety",       300.0f  },
+    { "disgust",       240.0f  },
+    { "surprise",       20.0f  },
+    { "curiosity",      60.0f  },
+    { "excitement",     45.0f  },
+    { "affection",     600.0f  },
+    { "gratitude",     120.0f  },
+    { "pride",         180.0f  },
+    { "shame",         240.0f  },
+    { "guilt",         300.0f  },
+    { "hope",          300.0f  },
+    { "calm",           60.0f  },
+    { "boredom",       120.0f  },
+    { "loneliness",    420.0f  },
+    { "envy",          300.0f  },
+    { "amusement",      30.0f  },
+    { "embarrassment",  60.0f  },
+};
+
+const llama_affect_chemical_info LLAMA_AFFECT_CHEMICALS[LLAMA_AFFECT_N_CHEMICALS] = {
+    { "dopamine",         20.0f,   0.40f },
+    { "serotonin",        60.0f,   0.50f },
+    { "noradrenaline",    15.0f,   0.30f },
+    { "adrenaline",       30.0f,   0.15f },
+    { "cortisol",        300.0f,   0.20f },
+    { "oxytocin",        120.0f,   0.30f },
+    { "endorphin",        30.0f,   0.20f },
+    { "gaba",             20.0f,   0.40f },
+    { "glutamate",        15.0f,   0.40f },
+    { "acetylcholine",    20.0f,   0.40f },
+    { "testosterone",    180.0f,   0.30f },
+    { "melatonin",       600.0f,   0.20f },
+    { "vasopressin",     180.0f,   0.20f },
+    { "endocannabinoid",  30.0f,   0.30f },
+    { "dynorphin",       120.0f,   0.10f },
+    { "npy",             120.0f,   0.40f },
+    { "crh",              15.0f,   0.10f },
+    { "adenosine",       600.0f,   0.20f },
+    { "orexin",           60.0f,   0.40f },
+    { "glucose",         600.0f,   0.60f },
+    { "cytokines",       300.0f,   0.10f },
+    { "bdnf",           3600.0f,   0.40f },
+    { "histamine",        60.0f,   0.20f },
+    { "prolactin",       120.0f,   0.20f },
+};
+
+const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT] = {
+    /* INPUT         */ 1.00f,
+    /* CLASSIFIER    */ 0.80f,
+    /* THOUGHT       */ 0.35f,
+    /* OUTPUT        */ 0.50f,
+    /* EMPATHY       */ 0.30f,
+    /* MEMORY        */ 0.25f,
+    /* SELF_APPRAISE */ 0.30f,
+};
+
+// emotion -> chemical release: + releases the chemical, - suppresses it
+struct llama_affect_release {
+    int8_t emotion;
+    int8_t chemical;
+    float  weight;
+};
+
+static const llama_affect_release LLAMA_AFFECT_RELEASES[] = {
+    { LLAMA_AFFECT_EMO_JOY,            LLAMA_AFFECT_CHEM_DOPAMINE,          0.70f },
+    { LLAMA_AFFECT_EMO_JOY,            LLAMA_AFFECT_CHEM_SEROTONIN,         0.50f },
+    { LLAMA_AFFECT_EMO_JOY,            LLAMA_AFFECT_CHEM_ENDORPHIN,         0.40f },
+    { LLAMA_AFFECT_EMO_JOY,            LLAMA_AFFECT_CHEM_OXYTOCIN,          0.20f },
+    { LLAMA_AFFECT_EMO_SADNESS,        LLAMA_AFFECT_CHEM_DYNORPHIN,         0.60f },
+    { LLAMA_AFFECT_EMO_SADNESS,        LLAMA_AFFECT_CHEM_CRH,               0.40f },
+    { LLAMA_AFFECT_EMO_SADNESS,        LLAMA_AFFECT_CHEM_DOPAMINE,         -0.60f },
+    { LLAMA_AFFECT_EMO_SADNESS,        LLAMA_AFFECT_CHEM_SEROTONIN,        -0.40f },
+    { LLAMA_AFFECT_EMO_ANGER,          LLAMA_AFFECT_CHEM_NORADRENALINE,     0.80f },
+    { LLAMA_AFFECT_EMO_ANGER,          LLAMA_AFFECT_CHEM_DOPAMINE,          0.30f },
+    { LLAMA_AFFECT_EMO_ANGER,          LLAMA_AFFECT_CHEM_SEROTONIN,        -0.60f },
+    { LLAMA_AFFECT_EMO_ANGER,          LLAMA_AFFECT_CHEM_GABA,             -0.40f },
+    { LLAMA_AFFECT_EMO_FEAR,           LLAMA_AFFECT_CHEM_CRH,               0.80f },
+    { LLAMA_AFFECT_EMO_FEAR,           LLAMA_AFFECT_CHEM_ADRENALINE,        0.70f },
+    { LLAMA_AFFECT_EMO_FEAR,           LLAMA_AFFECT_CHEM_CORTISOL,          0.50f },
+    { LLAMA_AFFECT_EMO_FEAR,           LLAMA_AFFECT_CHEM_GABA,             -0.30f },
+    { LLAMA_AFFECT_EMO_ANXIETY,        LLAMA_AFFECT_CHEM_CRH,               0.60f },
+    { LLAMA_AFFECT_EMO_ANXIETY,        LLAMA_AFFECT_CHEM_CORTISOL,          0.60f },
+    { LLAMA_AFFECT_EMO_ANXIETY,        LLAMA_AFFECT_CHEM_NORADRENALINE,     0.40f },
+    { LLAMA_AFFECT_EMO_DISGUST,        LLAMA_AFFECT_CHEM_NORADRENALINE,     0.40f },
+    { LLAMA_AFFECT_EMO_DISGUST,        LLAMA_AFFECT_CHEM_CORTISOL,          0.30f },
+    { LLAMA_AFFECT_EMO_SURPRISE,       LLAMA_AFFECT_CHEM_ADRENALINE,        0.50f },
+    { LLAMA_AFFECT_EMO_SURPRISE,       LLAMA_AFFECT_CHEM_NORADRENALINE,     0.40f },
+    { LLAMA_AFFECT_EMO_SURPRISE,       LLAMA_AFFECT_CHEM_DOPAMINE,          0.30f },
+    { LLAMA_AFFECT_EMO_SURPRISE,       LLAMA_AFFECT_CHEM_ACETYLCHOLINE,     0.30f },
+    { LLAMA_AFFECT_EMO_CURIOSITY,      LLAMA_AFFECT_CHEM_DOPAMINE,          0.60f },
+    { LLAMA_AFFECT_EMO_CURIOSITY,      LLAMA_AFFECT_CHEM_ACETYLCHOLINE,     0.50f },
+    { LLAMA_AFFECT_EMO_CURIOSITY,      LLAMA_AFFECT_CHEM_OREXIN,            0.40f },
+    { LLAMA_AFFECT_EMO_EXCITEMENT,     LLAMA_AFFECT_CHEM_DOPAMINE,          0.60f },
+    { LLAMA_AFFECT_EMO_EXCITEMENT,     LLAMA_AFFECT_CHEM_ADRENALINE,        0.50f },
+    { LLAMA_AFFECT_EMO_EXCITEMENT,     LLAMA_AFFECT_CHEM_NORADRENALINE,     0.50f },
+    { LLAMA_AFFECT_EMO_AFFECTION,      LLAMA_AFFECT_CHEM_OXYTOCIN,          0.80f },
+    { LLAMA_AFFECT_EMO_AFFECTION,      LLAMA_AFFECT_CHEM_VASOPRESSIN,       0.50f },
+    { LLAMA_AFFECT_EMO_AFFECTION,      LLAMA_AFFECT_CHEM_CORTISOL,         -0.40f },
+    { LLAMA_AFFECT_EMO_GRATITUDE,      LLAMA_AFFECT_CHEM_OXYTOCIN,          0.50f },
+    { LLAMA_AFFECT_EMO_GRATITUDE,      LLAMA_AFFECT_CHEM_SEROTONIN,         0.40f },
+    { LLAMA_AFFECT_EMO_GRATITUDE,      LLAMA_AFFECT_CHEM_DOPAMINE,          0.30f },
+    { LLAMA_AFFECT_EMO_PRIDE,          LLAMA_AFFECT_CHEM_DOPAMINE,          0.50f },
+    { LLAMA_AFFECT_EMO_PRIDE,          LLAMA_AFFECT_CHEM_SEROTONIN,         0.40f },
+    { LLAMA_AFFECT_EMO_PRIDE,          LLAMA_AFFECT_CHEM_TESTOSTERONE,      0.40f },
+    { LLAMA_AFFECT_EMO_SHAME,          LLAMA_AFFECT_CHEM_CORTISOL,          0.60f },
+    { LLAMA_AFFECT_EMO_SHAME,          LLAMA_AFFECT_CHEM_SEROTONIN,        -0.30f },
+    { LLAMA_AFFECT_EMO_SHAME,          LLAMA_AFFECT_CHEM_DYNORPHIN,         0.30f },
+    { LLAMA_AFFECT_EMO_SHAME,          LLAMA_AFFECT_CHEM_GABA,             -0.20f },
+    { LLAMA_AFFECT_EMO_GUILT,          LLAMA_AFFECT_CHEM_CORTISOL,          0.50f },
+    { LLAMA_AFFECT_EMO_GUILT,          LLAMA_AFFECT_CHEM_SEROTONIN,        -0.30f },
+    { LLAMA_AFFECT_EMO_GUILT,          LLAMA_AFFECT_CHEM_CRH,               0.30f },
+    { LLAMA_AFFECT_EMO_HOPE,           LLAMA_AFFECT_CHEM_DOPAMINE,          0.40f },
+    { LLAMA_AFFECT_EMO_HOPE,           LLAMA_AFFECT_CHEM_SEROTONIN,         0.40f },
+    { LLAMA_AFFECT_EMO_HOPE,           LLAMA_AFFECT_CHEM_OREXIN,            0.30f },
+    { LLAMA_AFFECT_EMO_CALM,           LLAMA_AFFECT_CHEM_GABA,              0.70f },
+    { LLAMA_AFFECT_EMO_CALM,           LLAMA_AFFECT_CHEM_SEROTONIN,         0.50f },
+    { LLAMA_AFFECT_EMO_CALM,           LLAMA_AFFECT_CHEM_NORADRENALINE,    -0.50f },
+    { LLAMA_AFFECT_EMO_BOREDOM,        LLAMA_AFFECT_CHEM_ADENOSINE,         0.60f },
+    { LLAMA_AFFECT_EMO_BOREDOM,        LLAMA_AFFECT_CHEM_DOPAMINE,         -0.30f },
+    { LLAMA_AFFECT_EMO_BOREDOM,        LLAMA_AFFECT_CHEM_OREXIN,           -0.30f },
+    { LLAMA_AFFECT_EMO_LONELINESS,     LLAMA_AFFECT_CHEM_CORTISOL,          0.40f },
+    { LLAMA_AFFECT_EMO_LONELINESS,     LLAMA_AFFECT_CHEM_DYNORPHIN,         0.40f },
+    { LLAMA_AFFECT_EMO_LONELINESS,     LLAMA_AFFECT_CHEM_OXYTOCIN,         -0.50f },
+    { LLAMA_AFFECT_EMO_LONELINESS,     LLAMA_AFFECT_CHEM_VASOPRESSIN,      -0.30f },
+    { LLAMA_AFFECT_EMO_ENVY,           LLAMA_AFFECT_CHEM_NORADRENALINE,     0.30f },
+    { LLAMA_AFFECT_EMO_ENVY,           LLAMA_AFFECT_CHEM_CORTISOL,          0.30f },
+    { LLAMA_AFFECT_EMO_ENVY,           LLAMA_AFFECT_CHEM_DOPAMINE,         -0.20f },
+    { LLAMA_AFFECT_EMO_AMUSEMENT,      LLAMA_AFFECT_CHEM_DOPAMINE,          0.50f },
+    { LLAMA_AFFECT_EMO_AMUSEMENT,      LLAMA_AFFECT_CHEM_ENDORPHIN,         0.40f },
+    { LLAMA_AFFECT_EMO_AMUSEMENT,      LLAMA_AFFECT_CHEM_SEROTONIN,         0.30f },
+    { LLAMA_AFFECT_EMO_AMUSEMENT,      LLAMA_AFFECT_CHEM_OXYTOCIN,          0.20f },
+    { LLAMA_AFFECT_EMO_EMBARRASSMENT,  LLAMA_AFFECT_CHEM_NORADRENALINE,     0.50f },
+    { LLAMA_AFFECT_EMO_EMBARRASSMENT,  LLAMA_AFFECT_CHEM_CORTISOL,          0.40f },
+    { LLAMA_AFFECT_EMO_EMBARRASSMENT,  LLAMA_AFFECT_CHEM_HISTAMINE,         0.30f },
+    { LLAMA_AFFECT_EMO_EMBARRASSMENT,  LLAMA_AFFECT_CHEM_SEROTONIN,        -0.20f },
+};
+
+// chemical -> chemical interactions: the deviation of "from" pushes "to" at rate [1/s]
+struct llama_affect_interaction {
+    int8_t from;
+    int8_t to;
+    float  rate;
+};
+
+static const llama_affect_interaction LLAMA_AFFECT_INTERACTIONS[] = {
+    { LLAMA_AFFECT_CHEM_DOPAMINE,      LLAMA_AFFECT_CHEM_NORADRENALINE,  0.05f }, // precursor
+    { LLAMA_AFFECT_CHEM_NORADRENALINE, LLAMA_AFFECT_CHEM_ADRENALINE,     0.05f }, // precursor
+    { LLAMA_AFFECT_CHEM_CRH,           LLAMA_AFFECT_CHEM_CORTISOL,       0.05f }, // HPA axis
+    { LLAMA_AFFECT_CHEM_CORTISOL,      LLAMA_AFFECT_CHEM_SEROTONIN,     -0.03f }, // chronic stress lowers mood
+    { LLAMA_AFFECT_CHEM_CORTISOL,      LLAMA_AFFECT_CHEM_DOPAMINE,      -0.03f },
+    { LLAMA_AFFECT_CHEM_OXYTOCIN,      LLAMA_AFFECT_CHEM_CORTISOL,      -0.04f }, // affection buffers stress
+    { LLAMA_AFFECT_CHEM_NPY,           LLAMA_AFFECT_CHEM_CRH,           -0.04f }, // resilience
+    { LLAMA_AFFECT_CHEM_GABA,          LLAMA_AFFECT_CHEM_GLUTAMATE,     -0.05f }, // inhibition
+    { LLAMA_AFFECT_CHEM_GABA,          LLAMA_AFFECT_CHEM_NORADRENALINE, -0.05f },
+    { LLAMA_AFFECT_CHEM_ENDORPHIN,     LLAMA_AFFECT_CHEM_CRH,           -0.03f }, // pain relief dampens fear
+    { LLAMA_AFFECT_CHEM_SEROTONIN,     LLAMA_AFFECT_CHEM_NORADRENALINE, -0.04f }, // impulse control
+    { LLAMA_AFFECT_CHEM_CYTOKINES,     LLAMA_AFFECT_CHEM_DOPAMINE,      -0.03f }, // sickness behavior
+    { LLAMA_AFFECT_CHEM_CYTOKINES,     LLAMA_AFFECT_CHEM_SEROTONIN,     -0.03f },
+    { LLAMA_AFFECT_CHEM_DYNORPHIN,     LLAMA_AFFECT_CHEM_SEROTONIN,     -0.03f },
+    { LLAMA_AFFECT_CHEM_ADENOSINE,     LLAMA_AFFECT_CHEM_OREXIN,        -0.02f }, // sleep pressure
+};
+
+static inline float llama_affect_clamp01(float v) {
+    return std::max(0.0f, std::min(1.0f, v));
+}
+
+static inline float llama_affect_dev(const struct llama_affect * a, int chem) {
+    return a->state.chemicals[chem] - LLAMA_AFFECT_CHEMICALS[chem].baseline;
+}
+
+void llama_affect_reset(struct llama_affect * a) {
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        a->state.emotions[e] = 0.0f;
+    }
+    for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+        a->state.chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
+    }
+    a->t_last_us = 0;
+}
+
+void llama_affect_init(struct llama_affect * a, int64_t now_us, int32_t self_source) {
+    llama_affect_reset(a);
+    a->t_last_us  = now_us;
+    a->self_source = self_source;
+}
+
+void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
+    if (a->t_last_us == 0) {
+        a->t_last_us = now_us;
+        return;
+    }
+
+    float dt = (float) (now_us - a->t_last_us) * 1e-6f;
+    a->t_last_us = now_us;
+    if (dt <= 0.0f) {
+        return;
+    }
+    if (dt > 3600.0f) {
+        dt = 3600.0f;
+    }
+
+    // chemicals modulate the recovery of the emotions: cortisol slows it, serotonin and gaba speed it up
+    const float hl_mod = std::max(0.5f, std::min(2.0f,
+            1.0f + 0.6f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_CORTISOL)
+                 - 0.4f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_SEROTONIN)
+                 - 0.3f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_GABA)));
+
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        const float k = powf(0.5f, dt / (LLAMA_AFFECT_EMOTIONS[e].half_life * hl_mod));
+        a->state.emotions[e] *= k;
+    }
+
+    // chemicals decay towards their baseline
+    for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+        const auto & info = LLAMA_AFFECT_CHEMICALS[c];
+        const float k = powf(0.5f, dt / info.half_life);
+        a->state.chemicals[c] = info.baseline + (a->state.chemicals[c] - info.baseline) * k;
+    }
+
+    // chemical -> chemical interactions (explicit step on the deviations from baseline)
+    const float dt_i = std::min(dt, 10.0f);
+    float delta[LLAMA_AFFECT_N_CHEMICALS] = {};
+    for (const auto & it : LLAMA_AFFECT_INTERACTIONS) {
+        delta[it.to] += it.rate * llama_affect_dev(a, it.from) * dt_i;
+    }
+    for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+        a->state.chemicals[c] = llama_affect_clamp01(a->state.chemicals[c] + delta[c]);
+    }
+}
+
+void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32_t source, float gain) {
+    if (stimulus == nullptr || source < 0 || source >= LLAMA_AFFECT_SOURCE_COUNT) {
+        return;
+    }
+
+    const float g = gain * LLAMA_AFFECT_SOURCE_GAIN[source];
+    if (g <= 0.0f) {
+        return;
+    }
+
+    // sensitivity to a stimulus is modulated by the chemicals
+    const float sensitivity = std::max(0.5f, std::min(2.0f,
+            1.0f + 0.5f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_ADRENALINE)
+                 + 0.3f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_NORADRENALINE)
+                 - 0.3f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_GABA)));
+
+    float delta[LLAMA_AFFECT_N_EMOTIONS];
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        delta[e] = llama_affect_clamp01(stimulus[e]) * g * sensitivity;
+        a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + delta[e]);
+    }
+
+    for (const auto & r : LLAMA_AFFECT_RELEASES) {
+        a->state.chemicals[r.chemical] = llama_affect_clamp01(
+                a->state.chemicals[r.chemical] + delta[r.emotion] * r.weight);
+    }
+}
+
+float llama_affect_charge(const struct llama_affect * a) {
+    float sum = 0.0f;
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        sum += a->state.emotions[e];
+    }
+    return llama_affect_clamp01(sum / 4.0f);
+}
+
+float llama_affect_temperature_scale(const struct llama_affect * a, float k) {
+    return std::max(0.25f, 1.0f + k * llama_affect_charge(a));
+}
+
+bool llama_affect_has_deviation(const struct llama_affect * a) {
+    for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+        if (a->state.emotions[e] > 1e-6f) {
+            return true;
+        }
+    }
+    return false;
+}

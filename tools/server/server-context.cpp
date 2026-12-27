@@ -2360,6 +2360,23 @@ private:
             slot.smpl.reset();
         }
 
+        // appraise the last user message into the affect state (engine-level feelings, no prompt tokens)
+        if (slot.smpl) {
+            const common_chat_msg_span * last_user = nullptr;
+            for (const auto & span : task.params.message_spans.spans) {
+                if (span.role == COMMON_CHAT_ROLE_USER) {
+                    last_user = &span;
+                }
+            }
+            if (last_user != nullptr && last_user->len > 0 && last_user->pos < task.tokens.size()) {
+                const llama_tokens & toks = task.tokens.get_tokens();
+                const size_t len = std::min(last_user->len, toks.size() - last_user->pos);
+                if (common_sampler_affect_observe(slot.smpl.get(), toks.data() + last_user->pos, len, LLAMA_AFFECT_SOURCE_INPUT)) {
+                    SLT_DBG(slot, "affect: appraised %zu tokens of the user message\n", len);
+                }
+            }
+        }
+
         // the per-request limit takes priority over the global one
         slot.n_predict_max = task.params.n_predict != -1 ? task.params.n_predict : params_base.n_predict;
 

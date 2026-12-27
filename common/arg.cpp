@@ -2118,16 +2118,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"--affect-gain"}, "N",
-        string_format("engine-level affect: per-token state update gain (default: %.3f, 0.0 = no update)", (double) params.sampling.affect_gain),
+        string_format("engine-level affect: global stimulus gain multiplier (default: %.2f)", (double) params.sampling.affect_gain),
         [](common_params & params, const std::string & value) {
             params.sampling.affect_gain = std::stof(value);
-        }
-    ).set_sampling());
-    add_opt(common_arg(
-        {"--affect-half-life"}, "N",
-        string_format("engine-level affect: half-life in seconds for the decay towards baseline (default: %.1f, <= 0.0 = no decay)", (double) params.sampling.affect_half_life),
-        [](common_params & params, const std::string & value) {
-            params.sampling.affect_half_life = std::stof(value);
         }
     ).set_sampling());
     add_opt(common_arg(
@@ -2139,37 +2132,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"--affect-temp"}, "N",
-        string_format("engine-level affect: arousal -> temperature modulation strength (default: %.2f, 0.0 = disabled)", (double) params.sampling.affect_temp),
+        string_format("engine-level affect: charge -> temperature modulation strength (default: %.2f, 0.0 = disabled)", (double) params.sampling.affect_temp),
         [](common_params & params, const std::string & value) {
             params.sampling.affect_temp = std::stof(value);
         }
     ).set_sampling());
     add_opt(common_arg(
         {"--affect-table"}, "PATH",
-        "engine-level affect: path to the token affect table (float32 [n_vocab * 3]: valence, arousal, dominance)",
+        "engine-level affect: path to the token affect table (float16 [n_vocab * 21])",
         [](common_params & params, const std::string & value) {
             params.sampling.affect_table = value;
-        }
-    ).set_sampling());
-    add_opt(common_arg(
-        {"--affect-valence"}, "N",
-        string_format("engine-level affect: initial valence (default: %.2f)", (double) params.sampling.affect_valence),
-        [](common_params & params, const std::string & value) {
-            params.sampling.affect_valence = std::stof(value);
-        }
-    ).set_sampling());
-    add_opt(common_arg(
-        {"--affect-arousal"}, "N",
-        string_format("engine-level affect: initial arousal (default: %.2f)", (double) params.sampling.affect_arousal),
-        [](common_params & params, const std::string & value) {
-            params.sampling.affect_arousal = std::stof(value);
-        }
-    ).set_sampling());
-    add_opt(common_arg(
-        {"--affect-dominance"}, "N",
-        string_format("engine-level affect: initial dominance (default: %.2f)", (double) params.sampling.affect_dominance),
-        [](common_params & params, const std::string & value) {
-            params.sampling.affect_dominance = std::stof(value);
         }
     ).set_sampling());
     add_opt(common_arg(
