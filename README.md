@@ -280,9 +280,12 @@ git remote -v   # origin = this fork, upstream = ggml-org/llama.cpp
 
 The engine is a fork of llama.cpp and stays under the MIT license in `LICENSE`
 (everything derived from it: `src/`, `common/`, `tools/`, `ggml/`, `include/`,
-`scripts/`).
+`vendor/`, `gguf-py/`).
 
-`GuiStart.py` and `StartupCode/` (the launcher and the local web GUI) are
-original code and are **proprietary, all rights reserved** - see
-`StartupCode/LICENSE`. They only start `llama-server` as a separate process and
-do not link against the engine, so the two licenses do not conflict.
+`GuiStart.py`, `StartupCode/` (the launcher and the local web GUI) and
+`scripts/` (the affect tooling: table builder, sidecar classifier, direction
+vectors, identity, chat harness) are original code and are **proprietary, all
+rights reserved** - see `LICENSE-PROPRIETARY`. They only start `llama-server`
+as a separate process and do not link against the engine, so the two licenses
+do not conflict; third-party pieces they import (e.g. `gguf-py`) keep their own
+licenses.

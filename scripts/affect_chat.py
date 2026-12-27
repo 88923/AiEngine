@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Console chat harness for the engine-level affect sampler.
 
 Talks to llama-server over its OpenAI-compatible HTTP API. Start the server

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Human identity for the AiEngine agent.
 
 Generates (once) and loads a small human self-model used as the agent's

@@ -1,5 +1,5 @@
 # Copyright (c) 2026 88923. All rights reserved.
-# Proprietary license - see StartupCode/LICENSE. Do not redistribute.
+# Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Shared paths and constants of the affect engine."""
 
 from pathlib import Path

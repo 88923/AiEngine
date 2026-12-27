@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Build a token affect table for the engine-level affect sampler.
 
 Reads the vocabulary from a GGUF model file and writes a flat binary table of

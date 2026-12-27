@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Sidecar emotion classifier for the AiEngine affect sampler.
 
 Classifies text into the engine's 21 emotions and feeds the result into the

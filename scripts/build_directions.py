@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 88923. All rights reserved.
+# Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Generate per-emotion direction vectors for the AiEngine affect probe.
 
 For every engine emotion it builds a contrastive prompt pair file from
