@@ -125,6 +125,22 @@ family, pets, likes, dislikes, temperament traits). Regenerate with
   into `data/affect_state.json` when the state file is new), so the person's
   cheerfulness / anxiety / warmth matches the emotions.
 
+## Forward-pass steering (Phase 4)
+
+`--affect-steer DIR` loads per-emotion control vectors named `<emotion>.gguf`
+(e.g. `joy.gguf`, `sadness.gguf`) from `DIR`. At request start the vectors are
+blended by the current emotions (`sum emotion[e] * vec[e] * steer_scale`) and
+applied to the context with `llama_set_adapter_cvec`, so the mood also shapes
+the model's internal computation, not only the logits.
+
+Build vectors with the restored `llama-cvector-generator` tool (needs the
+model and a few contrastive prompt files per emotion):
+
+```sh
+build/bin/llama-cvector-generator -m models/<model>.gguf \
+    -o steering/joy.gguf --positive-file joy_pos.txt --negative-file joy_neg.txt
+```
+
 ## Server affect API
 
 - The last user message is appraised into the affect state automatically
