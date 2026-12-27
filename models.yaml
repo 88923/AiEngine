@@ -1,7 +1,8 @@
 # Model profiles supported by this engine build.
 #
 # The engine only accepts the architectures listed here:
-#   qwen35     -> Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B (and the Qwen3.5 family)
+#   qwen35     -> DeepSeek-V4-Pro-Qwen3.5-9B (uncensored heretic finetune of Jackrong's, same arch)
+#                 and the Qwen3.5 family
 #   deepseek4  -> DeepSeek-V4 / DeepSeek-V4-Flash
 #   deepseek41 -> DeepSeek-V4.1
 #   llama      -> DeepSeek-R1-Distill-Llama-8B (and the Llama family)
@@ -9,43 +10,64 @@
 # Each profile also names the affect table built for that model
 # (python scripts/build_affect_table.py --model <file.gguf>).
 
-active: deepseek-v4-pro-qwen3.5-9b
+active: deepseek-v4-pro-qwen3.5-9b-uncensored
 
 profiles:
   # --- main target now: runs on a 12 GB RTX 3060 (Q4_K_M ~5.4 GB) -----------
-  deepseek-v4-pro-qwen3.5-9b:
-    model: models/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf
+  # abliterated heretic finetune (mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF);
+  # the original censored build is Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF
+  deepseek-v4-pro-qwen3.5-9b-uncensored:
+    model: models/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q4_K_M.gguf
     arch: qwen35
-    affect_table: models/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.affect.bin
+    affect_table: models/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q4_K_M.affect.bin
     # optional vision projector (skip for text-only, saves ~1.7 GB):
     # mmproj: models/mmproj-F16.gguf
     context: 8192
     reasoning: auto
     capabilities: [text, vision, thinking, tools]
 
-  # --- optional Llama-8B slot: DeepSeek-R1-Distill-Llama-8B ----------------
+  # --- optional Llama-8B slot (uncensored) ---------------------------------
+  # abliterated build of DeepSeek-R1-Distill-Llama-8B:
+  #   mradermacher/DeepSeek-R1-Distill-Llama-8B-Abliterated-GGUF
+  #   base: stepenZEN/DeepSeek-R1-Distill-Llama-8B-Abliterated
   deepseek-r1-distill-llama-8b:
-    model: models/DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf
+    model: models/DeepSeek-R1-Distill-Llama-8B-Abliterated.Q4_K_M.gguf
     arch: llama
-    affect_table: models/DeepSeek-R1-Distill-Llama-8B-Q4_K_M.affect.bin
+    affect_table: models/DeepSeek-R1-Distill-Llama-8B-Abliterated.Q4_K_M.affect.bin
     context: 8192
     reasoning: deepseek
     capabilities: [text, thinking]
 
-  # --- later / bigger hardware: real DeepSeek V4 ---------------------------
+  # --- small uncensored distill of DeepSeek-V4.1-Flash (fits the laptop) ----
+  #   mradermacher/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated-GGUF
+  #   base: mosesman/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated (qwen3_5 arch, MTP)
+  deepseek-v41-flash-distill-qwen-9b:
+    model: models/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated.Q4_K_M.gguf
+    arch: qwen35
+    affect_table: models/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated.Q4_K_M.affect.bin
+    context: 8192
+    reasoning: auto
+    capabilities: [text, thinking, tools]
+
+  # --- later / bigger hardware: real DeepSeek V4 (uncensored abliterated) ---
+  #   huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF
+  #   base: deepseek-ai/DeepSeek-V4-Flash, abliterated (MoE, ~100 GB at Q2_K, ~165 GB at Q4_K)
   deepseek-v4-flash:
-    model: models/DeepSeek-V4-Flash-*.gguf
+    model: models/Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q2_K.gguf
     arch: deepseek4
-    affect_table: models/DeepSeek-V4-Flash.affect.bin
+    affect_table: models/Huihui-DeepSeek-V4-Flash-abliterated-ds4.affect.bin
     context: 32768
     reasoning: deepseek
     capabilities: [text, thinking, tools]
 
-  # --- much later / server class: DeepSeek V4.1 ----------------------------
+  # --- much later / server class: DeepSeek V4.1 (uncensored) ----------------
+  #   AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF
+  #   base: deepseek-ai/DeepSeek-V4.1-Flash-1214, abliterated (MoE, sharded)
+  #   alternative: huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF
   deepseek-v4.1-flash:
-    model: models/DeepSeek-V4.1-Flash-*-00001-of-*.gguf
+    model: models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-*-00001-of-*.gguf
     arch: deepseek41
-    affect_table: models/DeepSeek-V4.1-Flash.affect.bin
+    affect_table: models/DeepSeek-V4.1-Flash-1214-Uncensored.affect.bin
     context: 32768
     reasoning: deepseek
     capabilities: [text, vision, thinking, tools]

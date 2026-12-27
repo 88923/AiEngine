@@ -4,9 +4,9 @@ import json
 import urllib.request
 from pathlib import Path
 
-from .spec import ROOT, HF_DEFAULT_REPO
+from .spec import ROOT, HF_DEFAULT_REPO, HF_DEFAULT_FILE
 
-def find_local_model(explicit: str | None) -> Path | None:
+def find_local_model(explicit: str | None, prefer: str | None = None) -> Path | None:
     if explicit:
         p = Path(explicit)
         if not p.is_absolute():
@@ -17,6 +17,12 @@ def find_local_model(explicit: str | None) -> Path | None:
     models = sorted((ROOT / "models").glob("*.gguf")) if (ROOT / "models").is_dir() else []
     models = [m for m in models if "mmproj" not in m.name.lower()]
     if not models:
+        return None
+    if prefer is not None:
+        # the configured model is the one we want: anything else in models/ is not a substitute
+        for m in models:
+            if m.name.lower() == prefer.lower():
+                return m
         return None
     for m in models:
         if "deepseek" in m.name.lower():
@@ -45,33 +51,69 @@ def download_file(url: str, dest: Path) -> None:
     tmp = dest.with_suffix(dest.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "AiEngine-GuiStart"})
     print("[model] downloading %s" % url)
-    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
-        total = int(r.headers.get("Content-Length") or 0)
-        got = 0
-        last_print = 0
-        while True:
-            chunk = r.read(4 * 1024 * 1024)
-            if not chunk:
-                break
-            f.write(chunk)
-            got += len(chunk)
-            if got - last_print >= 250 * 1024 * 1024 or (total and got == total):
-                last_print = got
-                if total:
-                    print("[model]   %.0f / %.0f MB (%.0f%%)" % (got / 1e6, total / 1e6, 100.0 * got / total))
-                else:
-                    print("[model]   %.0f MB" % (got / 1e6))
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            got = 0
+            last_print = 0
+            while True:
+                chunk = r.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                if got - last_print >= 250 * 1024 * 1024 or (total and got == total):
+                    last_print = got
+                    if total:
+                        print("[model]   %.0f / %.0f MB (%.0f%%)" % (got / 1e6, total / 1e6, 100.0 * got / total))
+                    else:
+                        print("[model]   %.0f MB" % (got / 1e6))
+    except Exception:
+        tmp.unlink(missing_ok=True)  # do not leave a half file behind
+        raise
     tmp.replace(dest)
     print("[model] saved", dest)
 
 
 def ensure_model(args) -> Path:
-    m = find_local_model(args.model)
+    if args.model:
+        return find_local_model(args.model)
+
+    # the file the configured repo/quant resolves to
+    prefer = args.hf_file
+    if prefer is None and args.hf_repo == HF_DEFAULT_REPO and args.quant.lower() in HF_DEFAULT_FILE.lower():
+        prefer = HF_DEFAULT_FILE
+
+    m = find_local_model(None, prefer)
     if m is not None:
         return m
+
     if args.no_download:
+        m = find_local_model(None)
+        if m is not None:
+            print("[model] %s is not in models/ and --no-download was given: using %s"
+                  % (prefer or "the default model", m.name))
+            return m
         raise SystemExit("no model found in ./models and --no-download was given - pass --model path/to/model.gguf")
-    fname = args.hf_file or hf_pick_file(args.hf_repo, args.quant)
+
+    if prefer is not None:
+        print("[model] %s not in models/ - downloading it (other models in models/ are ignored; "
+              "pass --model to force one)" % prefer)
+    fname = args.hf_file or prefer or hf_pick_file(args.hf_repo, args.quant)
     dest = ROOT / "models" / fname
-    download_file("https://huggingface.co/%s/resolve/main/%s" % (args.hf_repo, fname), dest)
+    if dest.exists():
+        return dest
+    try:
+        download_file("https://huggingface.co/%s/resolve/main/%s" % (args.hf_repo, fname), dest)
+    except Exception as e:
+        if args.hf_file or prefer != HF_DEFAULT_FILE:
+            raise
+        # the pinned default file is gone from the repo: fall back to whatever the quant resolves to
+        print("[model] could not download %s (%s) - resolving %s from the repo instead"
+              % (fname, e, args.quant))
+        fname = hf_pick_file(args.hf_repo, args.quant)
+        dest = ROOT / "models" / fname
+        if dest.exists():
+            return dest
+        download_file("https://huggingface.co/%s/resolve/main/%s" % (args.hf_repo, fname), dest)
     return dest

@@ -39,6 +39,9 @@ def main() -> int:
     ap.add_argument("--length", type=float, default=2.0, help="affect emotion -> length control (EOS bias strength, 0 = off)")
     ap.add_argument("--state-file", default="data/affect_state.json", help="persist affect state here between runs ('' = off)")
     ap.add_argument("--table", help="affect table .bin (default: next to the model)")
+    ap.add_argument("--steer-dir", default="steering", help="directory with per-emotion steering vectors ('' = off)")
+    ap.add_argument("--steer-scale", type=float, default=0.5, help="forward-pass steering scale (0 = off)")
+    ap.add_argument("--probe", type=float, default=0.0, help="hidden-state probe readout strength (0 = off, needs the steering vectors)")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-start-server", action="store_true", help="connect to an already running llama-server")
     ap.add_argument("--no-build", action="store_true", help="never build llama-server")
@@ -95,6 +98,11 @@ def main() -> int:
                 cmd += ["--affect-state", args.state_file]
             if table:
                 cmd += ["--affect-table", str(table)]
+            steer_dir = ROOT / args.steer_dir
+            if args.steer_dir and steer_dir.is_dir() and any(steer_dir.glob("*.gguf")):
+                cmd += ["--affect-steer", str(steer_dir), "--affect-steer-scale", str(args.steer_scale)]
+                if args.probe:
+                    cmd += ["--affect-probe", str(args.probe)]
         print("starting:", " ".join(cmd))
         proc = subprocess.Popen(cmd)
         wait_health(server_url, proc)

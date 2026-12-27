@@ -33,11 +33,31 @@ python GuiStart.py
 available), downloads the model from Hugging Face if `models/` is empty
 (`--hf-repo`, `--quant Q4_K_M`), builds the affect table if missing, starts
 `llama-server` with the affect flags, and opens a local web GUI with chat,
-emotion / chemical / regard bars and controls (reset, inject emotion, appraise
-text, set regard).
+emotion / chemical / regard bars and controls (reset, inject emotion, set
+regard).
+
+The default download is the uncensored build of the target model:
+`mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF`
+(an abliterated finetune of `Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B` - same
+Qwen3.5 architecture, tokenizer and MTP head, so the affect table and the
+steering vectors carry over). Pass
+`--hf-repo Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF` for the original
+censored build, or `--hf-repo mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-i1-GGUF
+--quant IQ4_XS` for the imatrix quants.
+
+Every profile in `models.yaml` points at an uncensored (abliterated) build:
+
+| profile | uncensored source |
+|---|---|
+| `deepseek-v4-pro-qwen3.5-9b-uncensored` (active) | `mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF` |
+| `deepseek-r1-distill-llama-8b` | `mradermacher/DeepSeek-R1-Distill-Llama-8B-Abliterated-GGUF` |
+| `deepseek-v41-flash-distill-qwen-9b` | `mradermacher/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated-GGUF` |
+| `deepseek-v4-flash` (needs ~100 GB+) | `huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF` |
+| `deepseek-v4.1-flash` (server class) | `AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF` |
 
 Useful flags: `--no-gpu` (CPU), `--no-download`, `--no-build`, `--setup-only`,
-`--beta`, `--temp-k`, `--length`, `--state-file`.
+`--beta`, `--temp-k`, `--length`, `--state-file`, `--steer-dir`,
+`--steer-scale`, `--probe`.
 
 The launcher is a thin entry point; the implementation lives in
 `StartupCode/` (`app.py` orchestration, `build.py`, `model.py`, `tables.py`,
@@ -69,11 +89,49 @@ A hybrid state machine inside the sampler.
   sustained chemical level slowly becomes the new trait baseline).
 - **State rules**: habituation (repeated stimulus reacts less), moodiness
   (charge-scaled noise), emotional memory (strong events stored and ruminated
-  later), regard (per-user trust, respect, affection, familiarity).
+  later), regard.
+- **Regard** (how the user is held, per conversation, persisted in the state):
+  - `trust` -1..+1 (trust <-> distrust)
+  - `respect` -1..+1 (respect <-> contempt)
+  - `affection` -1..+1 (love <-> hate)
+  - `fear` -1..+1 (afraid of the user <-> safe with the user)
+  - `familiarity` 0..1 (unknown -> intimate)
+
+  Bipolar dims are neutral at 0 and drift back towards it (a week half-life).
+  Regard modulates appraisal: trust/respect scale how much the user's words
+  land (0.4x..1.6x), affection scales the empathy mirror (0.3x..1.5x), fear
+  sharpens the threat channel and muffles the warm one, and words from someone
+  loved cut deeper / land warmer than words from someone hated.
 - **Appraisal sources** with weights: INPUT 1.00 (user message tokens),
-  CLASSIFIER 0.80, OUTPUT 0.50 (own answer tokens), THOUGHT 0.35 (reasoning
-  tokens - self-reflection matters, less than being told), EMPATHY 0.30
-  (mirror of the user's emotion), MEMORY 0.25, SELF_APPRAISE 0.30.
+  INTENT 0.90 (what the words mean, see below), CLASSIFIER 0.80, OUTPUT 0.50
+  (own answer tokens), THOUGHT 0.35 (reasoning tokens - self-reflection
+  matters, less than being told), EMPATHY 0.30 (mirror of the user's emotion),
+  SELF_APPRAISE 0.30, MEMORY 0.25.
+
+### Intent (pragmatics), not just words
+
+The token table is literal: "not angry" contains "angry". On top of it the
+appraisal reads the message as text:
+
+- **Modifiers**: a negation (`not`, `never`, `don't`, `n't`, `without`, ...)
+  kills the next few words (they land at 15%), intensifiers (`very`, `so`,
+  `really`, `extremely`, ...) lift them 1.6x, diminishers (`slightly`, `a
+  little`, `kinda`, ...) shrink them 0.6x.
+- **Emphasis**: exclamation marks and ALL-CAPS raise the whole message (up to
+  ~1.7x).
+- **Intent rules** (25 speech acts, matched on word boundaries, skipped when
+  negated - "no thanks"): praise, gratitude, insult, criticism, apology,
+  threat, rejection, comfort, empathy, question, greeting, farewell,
+  affection, request, command, disagreement, betrayal, trust, vulnerability,
+  good_news, bad_news, frustration, clarification, interest, mockery. Each
+  rule carries its own emotion stimulus and regard deltas (a threat makes the
+  user frightening, an apology repairs trust, insults drive trust / respect /
+  affection towards the negative side).
+
+`llama_affect_state_appraise_text()` (words + modifiers + intent),
+`llama_affect_state_appraise_intent()` (intent only, no vocabulary needed),
+`llama_affect_classify_intent()` / `llama_affect_intent_name()` (the matched
+intents are reported as `last_intent` in `GET /affect` and in the server log).
 - **Output effects**: dynamic temperature from charge; emotion-congruent token
   logit bias (`beta * dot(emotions, token_row)`); length control (EOS bias
   from boredom/sadness/anger/anxiety, and a hard cut when charge > 0.85).

@@ -2166,6 +2166,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--affect-probe"}, "N",
+        "engine-level affect: hidden-state probe readout strength, feeds the model's own representation back into the state (default: 0.0 = disabled, needs --affect-steer)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_probe = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-probe-layer"}, "N",
+        "engine-level affect: layer of the probe readout (default: -1 = two thirds of the depth)",
+        [](common_params & params, int value) {
+            params.sampling.affect_probe_layer = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--affect-table"}, "PATH",
         "engine-level affect: path to the token affect table (float16 [n_vocab * 21])",
         [](common_params & params, const std::string & value) {

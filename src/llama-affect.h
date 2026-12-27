@@ -69,7 +69,7 @@ enum llama_affect_chemical_id {
     LLAMA_AFFECT_CHEM_PROLACTIN,
 };
 
-#define LLAMA_AFFECT_SOURCE_COUNT 7
+#define LLAMA_AFFECT_SOURCE_COUNT 8
 
 struct llama_affect_emotion_info {
     const char * name;
@@ -90,6 +90,12 @@ extern const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT];
 
 // default regard (see enum llama_affect_regard_id)
 extern const float LLAMA_AFFECT_REGARD_DEFAULT[LLAMA_AFFECT_N_REGARD];
+
+// clamp a regard value into its valid range (bipolar -1..1, familiarity 0..1)
+float llama_affect_regard_clamp(int32_t regard, float value);
+
+// number of intent rules (see llama_affect_classify_intent)
+int32_t llama_affect_n_intents();
 
 // affect context attached to the sampler
 struct llama_affect {

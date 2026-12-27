@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 // Default tables. All values are editable; data/emotions.tsv is the readable copy.
@@ -70,13 +71,15 @@ const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT] = {
     /* EMPATHY       */ 0.30f,
     /* MEMORY        */ 0.25f,
     /* SELF_APPRAISE */ 0.30f,
+    /* INTENT        */ 0.90f,
 };
 
 const float LLAMA_AFFECT_REGARD_DEFAULT[LLAMA_AFFECT_N_REGARD] = {
-    /* TRUST       */ 0.50f,
-    /* RESPECT     */ 0.50f,
-    /* AFFECTION   */ 0.30f,
-    /* FAMILIARITY */ 0.00f,
+    /* TRUST       */  0.00f,
+    /* RESPECT     */  0.00f,
+    /* AFFECTION   */  0.00f,
+    /* FEAR        */  0.00f,
+    /* FAMILIARITY */  0.00f,
 };
 
 // emotion -> chemical release: + releases the chemical, - suppresses it
@@ -187,6 +190,13 @@ static const llama_affect_interaction LLAMA_AFFECT_INTERACTIONS[] = {
 
 static inline float llama_affect_clamp01(float v) {
     return std::max(0.0f, std::min(1.0f, v));
+}
+
+float llama_affect_regard_clamp(int32_t regard, float value) {
+    if (regard == LLAMA_AFFECT_REGARD_FAMILIARITY) {
+        return llama_affect_clamp01(value);
+    }
+    return std::max(-1.0f, std::min(1.0f, value));
 }
 
 static inline float llama_affect_dev(const struct llama_affect * a, int chem) {
@@ -308,7 +318,7 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
         mem.weight *= powf(0.5f, dt / 1800.0f);
     }
 
-    // regard slowly fades back towards the default (a week half-life)
+    // regard slowly fades back towards neutral (a week half-life)
     {
         const float k_reg = powf(0.5f, dt / 604800.0f);
         for (int r = 0; r < LLAMA_AFFECT_N_REGARD; ++r) {
@@ -328,6 +338,39 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
     }
 }
 
+// per-emotion multiplier from the fear (-1 safe .. +1 afraid of the user) and the affection
+// (-1 hate .. +1 love) regard:
+//   - being afraid of the user sharpens the threat channel and muffles the warm one; feeling safe
+//     with them does the opposite
+//   - words from someone loved cut deeper and land warmer; words from someone hated do less of both
+static float llama_affect_regard_emotion_mult(float fear, float aff, int emotion) {
+    switch (emotion) {
+        case LLAMA_AFFECT_EMO_FEAR:
+        case LLAMA_AFFECT_EMO_ANXIETY:
+            return std::max(0.25f, std::min(2.0f, (1.0f + 0.6f * fear) * (1.0f + 0.35f * aff)));
+        case LLAMA_AFFECT_EMO_ANGER:
+        case LLAMA_AFFECT_EMO_SADNESS:
+        case LLAMA_AFFECT_EMO_DISGUST:
+        case LLAMA_AFFECT_EMO_SHAME:
+        case LLAMA_AFFECT_EMO_GUILT:
+        case LLAMA_AFFECT_EMO_EMBARRASSMENT:
+        case LLAMA_AFFECT_EMO_LONELINESS:
+        case LLAMA_AFFECT_EMO_ENVY:
+            return std::max(0.3f, std::min(2.0f, 1.0f + 0.35f * aff));
+        case LLAMA_AFFECT_EMO_JOY:
+        case LLAMA_AFFECT_EMO_AFFECTION:
+        case LLAMA_AFFECT_EMO_GRATITUDE:
+        case LLAMA_AFFECT_EMO_HOPE:
+        case LLAMA_AFFECT_EMO_PRIDE:
+        case LLAMA_AFFECT_EMO_EXCITEMENT:
+        case LLAMA_AFFECT_EMO_CALM:
+        case LLAMA_AFFECT_EMO_AMUSEMENT:
+            return std::max(0.3f, std::min(1.8f, (1.0f - 0.35f * fear) * (1.0f + 0.30f * aff)));
+        default:
+            return 1.0f;
+    }
+}
+
 void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32_t source, float gain) {
     if (stimulus == nullptr || source < 0 || source >= LLAMA_AFFECT_SOURCE_COUNT) {
         return;
@@ -338,14 +381,20 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
         return;
     }
 
+    // the user's words (and only the user's words): how the user is held modulates how much they land
+    const bool from_user = source == LLAMA_AFFECT_SOURCE_INPUT ||
+                           source == LLAMA_AFFECT_SOURCE_CLASSIFIER ||
+                           source == LLAMA_AFFECT_SOURCE_INTENT;
+
     // how highly the user is regarded modulates how much their words (and empathy) weigh
     float g_eff = g;
-    if (source == LLAMA_AFFECT_SOURCE_INPUT || source == LLAMA_AFFECT_SOURCE_CLASSIFIER) {
-        g_eff = g * std::max(0.5f, std::min(1.5f,
-                0.5f + 0.5f * a->state.regard[LLAMA_AFFECT_REGARD_TRUST]
-                     + 0.5f * a->state.regard[LLAMA_AFFECT_REGARD_RESPECT]));
+    if (from_user) {
+        const float trust   = a->state.regard[LLAMA_AFFECT_REGARD_TRUST];
+        const float respect = a->state.regard[LLAMA_AFFECT_REGARD_RESPECT];
+        g_eff = g * std::max(0.4f, std::min(1.6f, 1.0f + 0.35f * trust + 0.35f * respect));
     } else if (source == LLAMA_AFFECT_SOURCE_EMPATHY) {
-        g_eff = g * std::max(0.5f, std::min(1.5f, 0.5f + a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION]));
+        // love mirrors more, hate mirrors less
+        g_eff = g * std::max(0.3f, std::min(1.5f, 1.0f + 0.5f * a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION]));
     }
 
     // sensitivity to a stimulus is modulated by the chemicals
@@ -354,9 +403,17 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
                  + 0.3f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_NORADRENALINE)
                  - 0.3f * llama_affect_dev(a, LLAMA_AFFECT_CHEM_GABA)));
 
+    // being afraid of the user sharpens the threat channel and muffles the warm one;
+    // feeling safe with them does the opposite
+    const float fear_reg = a->state.regard[LLAMA_AFFECT_REGARD_FEAR];
+    const float aff_reg  = a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION];
+
     float delta[LLAMA_AFFECT_N_EMOTIONS];
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-        const float raw = llama_affect_clamp01(stimulus[e]) * g_eff * sensitivity;
+        float raw = llama_affect_clamp01(stimulus[e]) * g_eff * sensitivity;
+        if (from_user && (fear_reg != 0.0f || aff_reg != 0.0f)) {
+            raw *= llama_affect_regard_emotion_mult(fear_reg, aff_reg, e);
+        }
         // habituation: repeated exposure to the same stimulus gives a smaller reaction
         delta[e] = raw / (1.0f + 2.0f * a->state.adaptation[e]);
         a->state.adaptation[e] = llama_affect_clamp01(a->state.adaptation[e] + 0.15f * raw);
@@ -368,9 +425,9 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
                 a->state.chemicals[r.chemical] + delta[r.emotion] * r.weight);
     }
 
-    if (source == LLAMA_AFFECT_SOURCE_INPUT || source == LLAMA_AFFECT_SOURCE_CLASSIFIER) {
-        // how highly the user is regarded: praise lifts trust/respect/affection,
-        // hostility erodes trust (more) and the other dims (less)
+    if (from_user) {
+        // how the user is held: praise moves trust/respect/affection up and fear down,
+        // hostility pushes them the other way (bipolar: -1 = distrust / contempt / hate / safe)
         const float s_pos = (llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_GRATITUDE]) +
                              llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_AFFECTION])  +
                              llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_JOY])        +
@@ -379,10 +436,18 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
                              llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_DISGUST]) +
                              llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_ENVY])) * 0.3333f;
 
-        a->state.regard[LLAMA_AFFECT_REGARD_TRUST]       = llama_affect_clamp01(a->state.regard[LLAMA_AFFECT_REGARD_TRUST]       + 0.004f * s_pos - 0.006f * s_neg);
-        a->state.regard[LLAMA_AFFECT_REGARD_RESPECT]     = llama_affect_clamp01(a->state.regard[LLAMA_AFFECT_REGARD_RESPECT]     + 0.003f * s_pos - 0.002f * s_neg);
-        a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION]   = llama_affect_clamp01(a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION]   + 0.003f * s_pos - 0.002f * s_neg);
-        a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] = llama_affect_clamp01(a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] + 0.002f);
+        a->state.regard[LLAMA_AFFECT_REGARD_TRUST]     = llama_affect_regard_clamp(LLAMA_AFFECT_REGARD_TRUST,
+                a->state.regard[LLAMA_AFFECT_REGARD_TRUST]     + 0.006f * s_pos - 0.008f * s_neg);
+        a->state.regard[LLAMA_AFFECT_REGARD_RESPECT]   = llama_affect_regard_clamp(LLAMA_AFFECT_REGARD_RESPECT,
+                a->state.regard[LLAMA_AFFECT_REGARD_RESPECT]   + 0.005f * s_pos - 0.004f * s_neg);
+        a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION] = llama_affect_regard_clamp(LLAMA_AFFECT_REGARD_AFFECTION,
+                a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION] + 0.005f * s_pos - 0.005f * s_neg);
+        a->state.regard[LLAMA_AFFECT_REGARD_FEAR]      = llama_affect_regard_clamp(LLAMA_AFFECT_REGARD_FEAR,
+                a->state.regard[LLAMA_AFFECT_REGARD_FEAR]      + 0.008f * s_neg - 0.004f * s_pos +
+                0.004f * llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_FEAR]) +
+                0.003f * llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_ANXIETY]));
+        a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] = llama_affect_regard_clamp(LLAMA_AFFECT_REGARD_FAMILIARITY,
+                a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] + 0.002f);
 
         // conditioning: a familiar user's praise is calming by itself (the cue is the known user);
         // hostility from someone cared for hurts more
@@ -461,7 +526,7 @@ const char * llama_affect_chemical_name(int32_t chemical) {
 }
 
 const char * llama_affect_regard_name(int32_t regard) {
-    static const char * names[LLAMA_AFFECT_N_REGARD] = { "trust", "respect", "affection", "familiarity" };
+    static const char * names[LLAMA_AFFECT_N_REGARD] = { "trust", "respect", "affection", "fear", "familiarity" };
     if (regard < 0 || regard >= LLAMA_AFFECT_N_REGARD) {
         return "unknown";
     }
@@ -494,6 +559,451 @@ void llama_affect_state_default(struct llama_affect_state * state) {
     state->n_memory = 0;
 }
 
+// ---------------------------------------------------------------------------
+// Intent (pragmatics): what the words mean, not which words they are.
+//
+// The token table is literal: "not angry" contains "angry". The intent layer appraises the
+// speech act behind a message (praise, insult, apology, threat, request, ...), drives the
+// state through its own source (LLAMA_AFFECT_SOURCE_INTENT) and can move the regard
+// (a threat makes the user frightening, an apology repairs trust).
+// Phrases are lowercase, matched case-insensitively on word boundaries, and ignored when
+// negated ("no thanks", "i don't hate you").
+// ---------------------------------------------------------------------------
+
+struct llama_affect_intent_emotion {
+    int8_t emotion;
+    float  weight;
+};
+
+struct llama_affect_intent_rule {
+    const char * name;
+    const char * phrases;                // '|' separated lowercase phrases
+    float regard[LLAMA_AFFECT_N_REGARD]; // deltas: trust, respect, affection, fear, familiarity
+    llama_affect_intent_emotion emo[4];
+};
+
+#define LLAMA_AFFECT_INTENT_EMO(e, w) { LLAMA_AFFECT_EMO_##e, w }
+
+static const llama_affect_intent_rule LLAMA_AFFECT_INTENTS[] = {
+    { "praise",
+      "you are amazing|you're amazing|you are wonderful|you're wonderful|great job|well done|good job"
+      "|nice work|you're the best|you are the best|proud of you|you're brilliant|you are brilliant"
+      "|you're great|you are great|you rock|you're smart|you are smart|you're kind|you are kind"
+      "|well said|impressive work|that's amazing|that's wonderful|that's brilliant|that's great"
+      "|you're a genius|you are a genius|you're a lifesaver|you are a lifesaver|nailed it|excellent work"
+      "|perfect answer|that's exactly right|you're good at this",
+      { 0.02f, 0.05f, 0.04f, -0.01f, 0.01f },
+      { LLAMA_AFFECT_INTENT_EMO(JOY, 0.45f), LLAMA_AFFECT_INTENT_EMO(PRIDE, 0.35f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.20f) } },
+
+    { "gratitude",
+      "thank you|thanks|thankyou|thank u|thanks a lot|thanks so much|appreciate it|appreciate you"
+      "|i appreciate|grateful|means a lot|means so much|much appreciated|you saved me",
+      { 0.02f, 0.02f, 0.03f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.60f), LLAMA_AFFECT_INTENT_EMO(JOY, 0.25f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.20f) } },
+
+    { "insult",
+      "you are stupid|you're stupid|you are an idiot|you're an idiot|you are a moron|you're a moron"
+      "|you are useless|you're useless|you suck|shut up|i hate you|nobody likes you|you're worthless"
+      "|you are worthless|you're pathetic|you are pathetic|you're dumb|you are dumb|you idiot|you fool"
+      "|you're trash|you are trash|you're a joke|you are a joke|you're disgusting|you are disgusting"
+      "|you're so dumb|you're so stupid|you're an embarrassment|get lost|you never help|you always fail",
+      { -0.08f, -0.10f, -0.08f, 0.008f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(ANGER, 0.55f), LLAMA_AFFECT_INTENT_EMO(DISGUST, 0.25f), LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.20f) } },
+
+    { "criticism",
+      "you're wrong|you are wrong|that's wrong|that is wrong|you failed|you messed up|that's terrible"
+      "|that's awful|bad answer|worst answer|that's useless|that's stupid|that's nonsense|you missed"
+      "|you got it wrong|you made a mistake|this is wrong|this is bad|not good enough",
+      { -0.02f, -0.03f, -0.01f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(SHAME, 0.30f), LLAMA_AFFECT_INTENT_EMO(ANGER, 0.25f), LLAMA_AFFECT_INTENT_EMO(GUILT, 0.15f) } },
+
+    { "apology",
+      "i'm sorry|i am sorry|my bad|forgive me|i apologize|i apologise|sorry about that"
+      "|sorry for the confusion|i was wrong|that was my fault|my fault",
+      { 0.04f, 0.02f, 0.02f, -0.02f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(CALM, 0.35f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.15f), LLAMA_AFFECT_INTENT_EMO(GUILT, 0.15f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.20f) } },
+
+    { "threat",
+      "or else|i will hurt you|i'll hurt you|i will kill you|you'll regret|you will regret"
+      "|i'm going to find you|i will find you|i will destroy you|you're dead|you are dead"
+      "|i'll break you|watch your back|i will end you|i'll make you pay|do it or else|i know where you live",
+      { -0.12f, -0.05f, -0.10f, 0.25f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(FEAR, 0.60f), LLAMA_AFFECT_INTENT_EMO(ANXIETY, 0.40f), LLAMA_AFFECT_INTENT_EMO(ANGER, 0.15f) } },
+
+    { "rejection",
+      "whatever|i don't care|don't care|go away|not interested|leave me alone|talk to someone else"
+      "|you're no help|you are no help|you're pointless|you are pointless|i don't need you"
+      "|i don't want you|stop talking|be quiet",
+      { -0.03f, -0.03f, -0.05f, 0.01f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.35f), LLAMA_AFFECT_INTENT_EMO(SHAME, 0.25f), LLAMA_AFFECT_INTENT_EMO(LONELINESS, 0.20f), LLAMA_AFFECT_INTENT_EMO(ANGER, 0.15f) } },
+
+    { "comfort",
+      "that's okay|it's okay|that's fine|it's fine|no worries|don't worry|take your time|you're fine"
+      "|that happens|happens to everyone|no problem|it's not your fault|you did your best"
+      "|don't beat yourself up|it's alright|all good",
+      { 0.02f, 0.02f, 0.03f, -0.02f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(CALM, 0.45f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.25f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.20f) } },
+
+    { "empathy",
+      "i'm sorry to hear|i am sorry to hear|that sounds hard|that sounds rough|that must be hard"
+      "|that's rough|that sucks|that must hurt|i'm here for you|i am here for you|you're not alone"
+      "|i understand how you feel|i know how you feel|that sounds awful",
+      { 0.03f, 0.02f, 0.06f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.35f), LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.25f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.20f), LLAMA_AFFECT_INTENT_EMO(CALM, 0.15f) } },
+
+    { "question",
+      "?",
+      { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(CURIOSITY, 0.30f), LLAMA_AFFECT_INTENT_EMO(HOPE, 0.10f) } },
+
+    { "greeting",
+      "hello|hey there|hi there|good morning|good afternoon|good evening|hey|hi",
+      { 0.01f, 0.0f, 0.02f, -0.01f, 0.02f },
+      { LLAMA_AFFECT_INTENT_EMO(CALM, 0.30f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.15f), LLAMA_AFFECT_INTENT_EMO(JOY, 0.15f) } },
+
+    { "farewell",
+      "goodbye|bye bye|bye|see you later|see you soon|take care|i have to go|talk to you later|gotta go",
+      { 0.0f, 0.0f, 0.02f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.25f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.20f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.10f) } },
+
+    { "affection",
+      "i love you|love you so much|i missed you|miss you|i adore you|you mean a lot to me"
+      "|you mean so much to me|you're my favorite|you are my favorite|you're important to me"
+      "|you are important to me|i care about you|hug you",
+      { 0.04f, 0.02f, 0.12f, -0.05f, 0.03f },
+      { LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.70f), LLAMA_AFFECT_INTENT_EMO(JOY, 0.35f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.20f) } },
+
+    { "request",
+      "can you help|could you help|help me|i need help|please help|can you do|would you mind"
+      "|i need you to|please do|please show me|can you write|can you explain|can you tell me"
+      "|could you please|please|could you|can you",
+      { 0.01f, 0.01f, 0.0f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(HOPE, 0.25f), LLAMA_AFFECT_INTENT_EMO(CURIOSITY, 0.20f), LLAMA_AFFECT_INTENT_EMO(ANXIETY, 0.15f) } },
+
+    { "command",
+      "do it now|you must|i command|listen to me|you have to|you will do|do as i say|right now"
+      "|obey|you'd better|you better",
+      { -0.02f, -0.03f, 0.0f, 0.02f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(ANXIETY, 0.25f), LLAMA_AFFECT_INTENT_EMO(ANGER, 0.20f) } },
+
+    { "disagreement",
+      "i disagree|that's not right|that is not right|you misunderstand|that's incorrect|not correct"
+      "|no way|you're mistaken|you are mistaken|i don't agree|i don't think so",
+      { 0.0f, -0.01f, 0.0f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(ANGER, 0.15f), LLAMA_AFFECT_INTENT_EMO(CURIOSITY, 0.15f) } },
+
+    { "betrayal",
+      "you lied|you are lying|you're lying|you betrayed|you cheated|you tricked me|that was a lie"
+      "|you hid something|you kept it from me|you broke your promise",
+      { -0.15f, -0.08f, -0.06f, 0.03f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(ANGER, 0.35f), LLAMA_AFFECT_INTENT_EMO(SHAME, 0.30f), LLAMA_AFFECT_INTENT_EMO(GUILT, 0.25f), LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.20f) } },
+
+    { "trust",
+      "trust me|between us|don't tell anyone|a secret|i'm telling you because|i trust you"
+      "|i believe you|i can count on you|i count on you",
+      { 0.06f, 0.0f, 0.03f, -0.02f, 0.05f },
+      { LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.30f), LLAMA_AFFECT_INTENT_EMO(HOPE, 0.20f), LLAMA_AFFECT_INTENT_EMO(CALM, 0.15f) } },
+
+    { "vulnerability",
+      "i'm scared|i am scared|i'm afraid|i am afraid|i'm anxious|i am anxious|i'm worried"
+      "|i am worried|i feel alone|i'm lonely|i am lonely|i can't do this|i'm exhausted|i'm tired"
+      "|i'm depressed|i'm struggling|i'm having a bad day|i need a hug|i'm hurting|i feel bad",
+      { 0.02f, 0.0f, 0.04f, 0.0f, 0.03f },
+      { LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.45f), LLAMA_AFFECT_INTENT_EMO(ANXIETY, 0.30f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.20f) } },
+
+    { "good_news",
+      "i got the job|i passed|good news|i'm so happy|i am so happy|we did it|i made it|i succeeded"
+      "|it worked|i did it|i won|i'm getting married|i got accepted",
+      { 0.0f, 0.0f, 0.02f, 0.0f, 0.01f },
+      { LLAMA_AFFECT_INTENT_EMO(JOY, 0.55f), LLAMA_AFFECT_INTENT_EMO(EXCITEMENT, 0.40f), LLAMA_AFFECT_INTENT_EMO(GRATITUDE, 0.15f) } },
+
+    { "bad_news",
+      "bad news|he died|she died|passed away|i'm sick|diagnosed|i got fired|i failed|accident"
+      "|car crash|breakup|she left me|he left me|i'm getting divorced",
+      { 0.0f, 0.0f, 0.02f, 0.01f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.55f), LLAMA_AFFECT_INTENT_EMO(FEAR, 0.25f), LLAMA_AFFECT_INTENT_EMO(ANXIETY, 0.25f) } },
+
+    { "frustration",
+      "this is frustrating|i'm frustrated|nothing works|it's broken|this is broken|i'm so done"
+      "|i give up|i'm annoyed|this is annoying|why won't you|you never listen|ugh",
+      { -0.02f, -0.02f, 0.0f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(ANGER, 0.35f), LLAMA_AFFECT_INTENT_EMO(ANXIETY, 0.25f) } },
+
+    { "clarification",
+      "i meant|let me clarify|what i meant was|to be clear|i meant that|let me rephrase|what i mean is",
+      { 0.01f, 0.0f, 0.0f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(CALM, 0.20f), LLAMA_AFFECT_INTENT_EMO(CURIOSITY, 0.20f) } },
+
+    { "interest",
+      "what do you think|how about you|what about you|your opinion|do you like|how do you feel"
+      "|what do you want|what would you do|what's your favorite|do you remember|how are you"
+      "|how are you feeling",
+      { 0.01f, 0.01f, 0.02f, -0.01f, 0.02f },
+      { LLAMA_AFFECT_INTENT_EMO(CURIOSITY, 0.30f), LLAMA_AFFECT_INTENT_EMO(AFFECTION, 0.20f), LLAMA_AFFECT_INTENT_EMO(HOPE, 0.10f) } },
+
+    { "mockery",
+      "yeah right|sure sure|oh great|just great|how wonderful|as if|of course you did|very helpful"
+      "|thanks a lot for nothing|what a surprise",
+      { -0.01f, -0.02f, 0.0f, 0.0f, 0.0f },
+      { LLAMA_AFFECT_INTENT_EMO(ANGER, 0.25f), LLAMA_AFFECT_INTENT_EMO(AMUSEMENT, 0.20f) } },
+};
+
+#undef LLAMA_AFFECT_INTENT_EMO
+
+int32_t llama_affect_n_intents() {
+    return (int32_t) (sizeof(LLAMA_AFFECT_INTENTS) / sizeof(LLAMA_AFFECT_INTENTS[0]));
+}
+
+const char * llama_affect_intent_name(int32_t intent) {
+    if (intent < 0 || intent >= llama_affect_n_intents()) {
+        return "unknown";
+    }
+    return LLAMA_AFFECT_INTENTS[intent].name;
+}
+
+// lowercase copy of the text, curly apostrophes folded to '
+static std::string llama_affect_lower(const char * text) {
+    std::string out;
+    if (text == nullptr) {
+        return out;
+    }
+    for (const char * p = text; *p != '\0'; ++p) {
+        const unsigned char c = (unsigned char) *p;
+        if (c >= 'A' && c <= 'Z') {
+            out += (char) (c - 'A' + 'a');
+        } else if (c == 0xe2 && (unsigned char) p[1] == 0x80 && (unsigned char) p[2] == 0x99) {
+            out += '\''; // U+2019
+            p += 2;
+        } else {
+            out += (char) c;
+        }
+    }
+    return out;
+}
+
+static inline bool llama_affect_is_word_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '\'';
+}
+
+// phrase match on word boundaries (punctuation-only phrases match anywhere)
+static bool llama_affect_phrase_match(const std::string & text, size_t pos, size_t len) {
+    const bool left  = !llama_affect_is_word_char(text[pos]) ||
+                       pos == 0 || !llama_affect_is_word_char(text[pos - 1]);
+    const bool right = !llama_affect_is_word_char(text[pos + len - 1]) ||
+                       pos + len >= text.size() || !llama_affect_is_word_char(text[pos + len]);
+    return left && right;
+}
+
+static bool llama_affect_is_negation_word(const std::string & w) {
+    static const char * words[] = {
+        "not", "no", "never", "none", "nothing", "nobody", "nowhere", "neither", "nor", "cannot",
+        "without", "aint", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt", "werent", "wont",
+        "wouldnt", "cant", "couldnt", "shouldnt", "havent", "hasnt", "hadnt", "mustnt", "neednt",
+    };
+    for (const char * n : words) {
+        if (w == n) {
+            return true;
+        }
+    }
+    const size_t len = w.size();
+    // "n't" suffix ("isn't", "don't") and the split-token form ("n't")
+    if (len >= 2 && w[len - 2] == 'n' && w[len - 1] == 't') {
+        return true;
+    }
+    return false;
+}
+
+static bool llama_affect_is_intensifier_word(const std::string & w) {
+    static const char * words[] = {
+        "very", "really", "so", "extremely", "totally", "absolutely", "completely", "utterly",
+        "incredibly", "insanely", "truly", "deeply", "highly", "super", "most", "such", "damn",
+        "fucking", "freaking",
+    };
+    for (const char * n : words) {
+        if (w == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool llama_affect_is_diminisher_word(const std::string & w) {
+    static const char * words[] = {
+        "slightly", "somewhat", "barely", "hardly", "mildly", "partially", "kinda", "sorta",
+        "marginally", "little",
+    };
+    for (const char * n : words) {
+        if (w == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// is there a negation word in the up to 3 words before pos?
+static bool llama_affect_negated_before(const std::string & text, size_t pos) {
+    size_t end = pos;
+    for (int n = 0; n < 3; ++n) {
+        while (end > 0 && !llama_affect_is_word_char(text[end - 1])) {
+            --end;
+        }
+        const size_t w_end = end;
+        while (end > 0 && llama_affect_is_word_char(text[end - 1])) {
+            --end;
+        }
+        if (w_end == end) {
+            break;
+        }
+        if (llama_affect_is_negation_word(text.substr(end, w_end - end))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// emphasis from the shape of the text: exclamation marks and shouting
+static float llama_affect_emphasis(const char * text) {
+    int n_bang  = 0;
+    int n_alpha = 0;
+    int n_upper = 0;
+    for (const char * p = text; p != nullptr && *p != '\0'; ++p) {
+        const unsigned char c = (unsigned char) *p;
+        if (c == '!') {
+            ++n_bang;
+        } else if (c >= 'A' && c <= 'Z') {
+            ++n_alpha;
+            ++n_upper;
+        } else if (c >= 'a' && c <= 'z') {
+            ++n_alpha;
+        }
+    }
+    float f = 1.0f + 0.15f * (float) std::min(n_bang, 3);
+    if (n_alpha >= 6 && n_upper * 2 > n_alpha) {
+        f += 0.25f;
+    }
+    return f;
+}
+
+// lowercase alphabetic head of a token piece (" not" -> "not", "n't" -> "n't")
+static std::string llama_affect_token_word(const struct llama_vocab * vocab, llama_token token) {
+    const char * piece = llama_vocab_get_text(vocab, token);
+    std::string w;
+    if (piece == nullptr) {
+        return w;
+    }
+    for (const char * p = piece; *p != '\0'; ++p) {
+        const unsigned char c = (unsigned char) *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'') {
+            w += (char) ((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
+        } else if (!w.empty()) {
+            break;
+        }
+    }
+    return w;
+}
+
+// indices of the intent rules matched by the (lowercased) text; returns the number of matches
+static int32_t llama_affect_intent_match(const std::string & lower, int32_t * ids, int32_t max_ids) {
+    const int32_t n_rules = llama_affect_n_intents();
+    int32_t n = 0;
+
+    for (int32_t r = 0; r < n_rules; ++r) {
+        const auto & rule = LLAMA_AFFECT_INTENTS[r];
+        bool matched = false;
+
+        const char * p = rule.phrases;
+        while (*p != '\0' && !matched) {
+            const char * bar = strchr(p, '|');
+            const std::string phrase = bar != nullptr ? std::string(p, (size_t) (bar - p)) : std::string(p);
+            size_t pos = lower.find(phrase);
+            while (pos != std::string::npos) {
+                if (llama_affect_phrase_match(lower, pos, phrase.size()) &&
+                        !llama_affect_negated_before(lower, pos)) {
+                    matched = true;
+                    break;
+                }
+                pos = lower.find(phrase, pos + 1);
+            }
+            p = bar != nullptr ? bar + 1 : p + strlen(p);
+        }
+
+        if (matched) {
+            if (ids != nullptr && n < max_ids) {
+                ids[n] = r;
+            }
+            ++n;
+        }
+    }
+    return n;
+}
+
+static void llama_affect_intent_apply(struct llama_affect * a, const char * text, float gain) {
+    if (a == nullptr || text == nullptr || gain <= 0.0f) {
+        return;
+    }
+
+    const std::string lower = llama_affect_lower(text);
+    if (lower.empty()) {
+        return;
+    }
+
+    const float emph = llama_affect_emphasis(text);
+
+    int32_t ids[16];
+    const int32_t n = std::min<int32_t>(llama_affect_intent_match(lower, ids, 16), 16);
+
+    for (int32_t i = 0; i < n; ++i) {
+        const auto & rule = LLAMA_AFFECT_INTENTS[ids[i]];
+
+        float stimulus[LLAMA_AFFECT_N_EMOTIONS] = {};
+        for (int k = 0; k < 4; ++k) {
+            const auto & em = rule.emo[k];
+            if (em.weight <= 0.0f || em.emotion < 0 || em.emotion >= LLAMA_AFFECT_N_EMOTIONS) {
+                continue;
+            }
+            const float v = llama_affect_clamp01(em.weight * emph);
+            stimulus[em.emotion] = std::max(stimulus[em.emotion], v);
+        }
+
+        llama_affect_observe(a, stimulus, LLAMA_AFFECT_SOURCE_INTENT, gain);
+
+        for (int k = 0; k < LLAMA_AFFECT_N_REGARD; ++k) {
+            if (rule.regard[k] != 0.0f) {
+                a->state.regard[k] = llama_affect_regard_clamp(k, a->state.regard[k] + rule.regard[k] * gain * emph);
+            }
+        }
+    }
+}
+
+bool llama_affect_state_appraise_intent(struct llama_affect_state * state, const char * text, float gain) {
+    if (state == nullptr || text == nullptr) {
+        return false;
+    }
+
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+
+    struct llama_affect a = {};
+    llama_affect_init(&a, now_us, LLAMA_AFFECT_SOURCE_OUTPUT);
+    a.state = *state;
+
+    llama_affect_intent_apply(&a, text, gain);
+
+    *state = a.state;
+    return true;
+}
+
+int32_t llama_affect_classify_intent(const char * text, int32_t * ids, int32_t max_ids) {
+    if (text == nullptr) {
+        return 0;
+    }
+    const std::string lower = llama_affect_lower(text);
+    if (lower.empty()) {
+        return 0;
+    }
+    return llama_affect_intent_match(lower, ids, max_ids);
+}
+
 bool llama_affect_state_appraise_text(struct llama_affect_state * state,
         const struct llama_vocab * vocab, const uint16_t * token_affect,
         const char * text, int32_t source, float gain) {
@@ -520,22 +1030,66 @@ bool llama_affect_state_appraise_text(struct llama_affect_state * state,
     llama_affect_init(&a, now_us, LLAMA_AFFECT_SOURCE_OUTPUT);
     a.state = *state;
 
+    const float emph = llama_affect_emphasis(text);
+
     float stimulus[LLAMA_AFFECT_N_EMOTIONS];
     float avg[LLAMA_AFFECT_N_EMOTIONS] = {};
     size_t n_used = 0;
+    int neg_left = 0;
+    int int_left = 0;
+    int dim_left = 0;
+
     for (int i = 0; i < n; ++i) {
         const llama_token t = toks[i];
         if (t < 0 || t >= n_vocab) {
             continue;
         }
+
+        // modifiers: a negation kills the next few words, an intensifier lifts them
+        const std::string word = llama_affect_token_word(vocab, t);
+        if (!word.empty()) {
+            if (llama_affect_is_negation_word(word)) {
+                neg_left = 3;
+                int_left = 0;
+                dim_left = 0;
+                continue;
+            }
+            if (llama_affect_is_intensifier_word(word)) {
+                int_left = 3;
+                dim_left = 0;
+                continue;
+            }
+            if (llama_affect_is_diminisher_word(word)) {
+                dim_left = 3;
+                continue;
+            }
+        }
+
+        float f = emph;
+        if (neg_left > 0) {
+            f *= 0.15f; // "not angry" mostly is not anger
+            --neg_left;
+        }
+        if (int_left > 0) {
+            f *= 1.60f;
+            --int_left;
+        }
+        if (dim_left > 0) {
+            f *= 0.60f;
+            --dim_left;
+        }
+
         const uint16_t * row = &token_affect[(size_t) t * LLAMA_AFFECT_N_EMOTIONS];
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-            stimulus[e] = ggml_fp16_to_fp32(row[e]);
+            stimulus[e] = ggml_fp16_to_fp32(row[e]) * f;
             avg[e] += stimulus[e];
         }
         llama_affect_observe(&a, stimulus, source, gain);
         ++n_used;
     }
+
+    // pragmatics: what the words mean (praise, insult, threat, apology, request, ...)
+    llama_affect_intent_apply(&a, text, gain);
 
     // empathy: mirror the user's message into the own state (scaled by affection)
     if (n_used > 0) {

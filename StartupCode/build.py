@@ -79,10 +79,48 @@ def find_ninja() -> Path | None:
     return None
 
 
+_SRC_EXT = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cu", ".cuh", ".cmake"}
+_SRC_DIRS = ("src", "include", "common", "tools", "ggml")
+
+
+def newest_source_mtime() -> float:
+    newest = 0.0
+    for d in _SRC_DIRS:
+        root = ROOT / d
+        if not root.is_dir():
+            continue
+        for p in root.rglob("*"):
+            if p.suffix.lower() in _SRC_EXT:
+                try:
+                    newest = max(newest, p.stat().st_mtime)
+                except OSError:
+                    pass
+    for p in (ROOT / "CMakeLists.txt", ROOT / "ggml" / "CMakeLists.txt"):
+        if p.exists():
+            newest = max(newest, p.stat().st_mtime)
+    return newest
+
+
+def server_is_stale(srv: Path) -> bool:
+    # the binary is up to date as long as nothing it was built from is newer
+    try:
+        built = srv.stat().st_mtime
+    except OSError:
+        return True
+    return newest_source_mtime() > built
+
+
 def ensure_server(args) -> Path:
     srv = find_server()
-    if srv is not None and not args.rebuild:
-        return srv
+    if srv is not None:
+        if args.rebuild:
+            print("[build] --rebuild: rebuilding llama-server")
+        elif args.no_build:
+            return srv
+        elif not server_is_stale(srv):
+            return srv
+        else:
+            print("[build] sources changed since %s - incremental rebuild" % srv.name)
     if args.no_build:
         raise SystemExit("llama-server not built and --no-build was given (run without it or build manually)")
 
@@ -90,31 +128,43 @@ def ensure_server(args) -> Path:
     if cmake is None:
         raise SystemExit("cmake not found - install CMake or Visual Studio Build Tools")
 
+    build_dir = ROOT / "build"
+    configured = (build_dir / "CMakeCache.txt").exists()
+
     use_cuda = (not args.no_cuda) and (
         shutil.which("nvcc") is not None or bool(os.environ.get("CUDA_PATH")))
 
-    print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
-    cfg = [str(cmake), "-S", str(ROOT), "-B", str(ROOT / "build"),
+    cfg = [str(cmake), "-S", str(ROOT), "-B", str(build_dir),
            "-DCMAKE_BUILD_TYPE=Release",
            "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
            "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
+
+    if configured:
+        # incremental: ninja re-runs cmake itself when a CMakeLists changed
+        print("[build] incremental build ...")
+        cmdline = '"%s" --build "%s" --target llama-server' % (cmake, build_dir)
+    else:
+        print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
+        cmdline = '"%s" && "%s" --build "%s" --target llama-server' % (
+            subprocess.list2cmdline(cfg), cmake, build_dir)
 
     if os.name == "nt":
         vcv = find_vcvars()
         if vcv is None:
             raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
-        ninja = find_ninja()
-        if ninja is not None:
+        if not configured and find_ninja() is not None:
             cfg += ["-G", "Ninja"]
-        cmdline = 'call "%s" >nul && %s && "%s" --build "%s" --target llama-server' % (
-            vcv, subprocess.list2cmdline(cfg), cmake, ROOT / "build")
-        r = subprocess.run(["cmd", "/c", cmdline])
+            cmdline = '"%s" && "%s" --build "%s" --target llama-server' % (
+                subprocess.list2cmdline(cfg), cmake, build_dir)
+        r = subprocess.run(["cmd", "/c", 'call "%s" >nul && %s' % (vcv, cmdline)])
     else:
-        if shutil.which("ninja"):
-            cfg += ["-G", "Ninja"]
-        r = subprocess.run(cfg)
-        if r.returncode == 0:
-            r = subprocess.run([str(cmake), "--build", str(ROOT / "build"), "--target", "llama-server"])
+        if not configured:
+            if shutil.which("ninja"):
+                cfg += ["-G", "Ninja"]
+            r = subprocess.run(cfg)
+            cmdline = None
+        if cmdline is not None:
+            r = subprocess.run([str(cmake), "--build", str(build_dir), "--target", "llama-server"])
     if r.returncode != 0:
         raise SystemExit("build of llama-server failed")
     srv = find_server()

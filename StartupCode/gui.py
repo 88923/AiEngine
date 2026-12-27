@@ -71,15 +71,8 @@ INDEX_HTML = r"""<!doctype html>
       <button class="small" onclick="injectEmotion()">Inject</button>
     </div>
     <div class="ctl">
-      <input id="inj-text" class="txt" placeholder="text to appraise through the table">
-      <button class="small" onclick="injectText()">Appraise</button>
-    </div>
-    <div class="ctl">
-      <button class="small" onclick="appraiseRound()">Appraise last user message</button>
-    </div>
-    <div class="ctl">
       <select id="inj-reg" class="sel"></select>
-      <input id="reg-val" class="num" type="number" min="0" max="1" step="0.1" value="0.5">
+      <input id="reg-val" class="num" type="number" min="-1" max="1" step="0.1" value="0">
       <button class="small" onclick="setRegard()">Set regard</button>
     </div>
     <h3>Regard (user)</h3>
@@ -94,7 +87,7 @@ INDEX_HTML = r"""<!doctype html>
 <script>
 const EMOTIONS = __EMOTIONS__;
 const CHEMICALS = __CHEMICALS__;
-const REGARD = ["trust", "respect", "affection", "familiarity"];
+const REGARD = ["trust", "respect", "affection", "fear", "familiarity"];
 const IDENTITY = __IDENTITY__;
 const IDENTITY_INFO = __IDENTITY_INFO__;
 let history = [{ role: "system", content: IDENTITY }];
@@ -118,13 +111,17 @@ function makeBars(container, names, prefix) {
     root.appendChild(row);
   }
 }
-function setBars(names, prefix, obj) {
+function setBars(names, prefix, obj, bipolar) {
   if (!obj) return;
   for (const n of names) {
-    let v = Array.isArray(obj) ? obj[names.indexOf(n)] : (obj[n] !== undefined ? obj[n] : 0);
-    v = Math.max(0, Math.min(1, Number(v) || 0));
+    let v = Number(Array.isArray(obj) ? obj[names.indexOf(n)] : (obj[n] !== undefined ? obj[n] : 0)) || 0;
+    // regard is bipolar (-1 .. +1, neutral at the middle) except familiarity (0 .. 1)
+    const signed = !!bipolar && n !== "familiarity";
+    if (signed) v = Math.max(-1, Math.min(1, v));
+    else v = Math.max(0, Math.min(1, v));
+    const frac = signed ? (v + 1) / 2 : v;
     const bar = el(prefix + n);
-    if (bar) bar.querySelector("i").style.width = (v * 100).toFixed(1) + "%";
+    if (bar) bar.querySelector("i").style.width = (frac * 100).toFixed(1) + "%";
     const val = el("v" + prefix + n);
     if (val) val.textContent = v.toFixed(2);
   }
@@ -158,7 +155,7 @@ async function refreshAffect() {
     el("s-temp").textContent = (a.temperature !== undefined ? Number(a.temperature).toFixed(3) : "-");
     setBars(EMOTIONS, "emo-", a.emotions);
     setBars(CHEMICALS, "chem-", a.chemicals);
-    setBars(REGARD, "reg-", a.regard);
+    setBars(REGARD, "reg-", a.regard, true);
     el("note").textContent = a.last_event || "";
   } catch (e) {
     el("s-aff").textContent = "error";
@@ -260,20 +257,6 @@ function injectEmotion() {
   const v = Number(el("inj-val").value) || 0;
   const emo = {}; emo[name] = v;
   affectPost({ action: "inject_emotion", emotions: emo });
-}
-function injectText() {
-  const t = el("inj-text").value.trim();
-  if (!t) return;
-  affectPost({ action: "appraise", text: t });
-}
-function appraiseRound() {
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i].role === "user") {
-      affectPost({ action: "appraise", text: history[i].content });
-      return;
-    }
-  }
-  el("note").textContent = "no user message yet";
 }
 
 fillEmoSelect();

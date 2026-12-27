@@ -1153,6 +1153,7 @@ public:
     std::mutex         affect_mutex;
     llama_affect_state affect_state     = {};
     bool               affect_has_state = false;
+    std::string        affect_last_intent; // intents read from the last user message
     std::string        affect_state_path;
     std::vector<uint16_t> affect_table; // [n_vocab * LLAMA_AFFECT_N_EMOTIONS] fp16 stimulus table (optional)
 
@@ -1302,11 +1303,21 @@ public:
     int32_t     affect_steer_il_end   = 0;
     std::vector<std::vector<float>> affect_steer; // per emotion: data for layers [1, n_layer)
 
+    // Phase 6.1: affect <- hidden-state probe readout (the same per-emotion directions, read instead of written)
+    float   affect_probe_scale = 0.0f;
+    int32_t affect_probe_layer = -1;
+    bool    affect_probe_ok    = false;
+
     void affect_steer_load() {
         affect_steer.clear();
         affect_steer_n_embd = 0;
         affect_steer_scale  = params_base.sampling.affect_steer_scale;
-        if (affect_steer_dir.empty() || model_tgt == nullptr || affect_steer_scale <= 0.0f) {
+        affect_probe_scale  = params_base.sampling.affect_probe;
+        affect_probe_layer  = params_base.sampling.affect_probe_layer;
+        affect_probe_ok     = false;
+        // the probe reads the same per-emotion directions, so load them when either side is enabled
+        if (affect_steer_dir.empty() || model_tgt == nullptr ||
+                (affect_steer_scale <= 0.0f && affect_probe_scale <= 0.0f)) {
             return;
         }
         const int32_t n_layer = llama_model_n_layer(model_tgt);
@@ -1339,6 +1350,25 @@ public:
         } else {
             affect_steer.clear();
             affect_steer_n_embd = 0;
+        }
+
+        // probe: read the residual stream at one layer and project it on the emotion directions
+        if (affect_probe_scale > 0.0f) {
+            if (affect_steer.empty() || affect_steer_n_embd <= 0 || ctx_tgt == nullptr) {
+                SRV_WRN("%s", "affect: --affect-probe needs the steering vectors (--affect-steer DIR); probe disabled\n");
+            } else {
+                int32_t layer = affect_probe_layer;
+                if (layer <= 0) {
+                    layer = std::max<int32_t>(1, (n_layer * 2) / 3); // default: two thirds of the depth
+                }
+                if (layer > n_layer) {
+                    layer = n_layer;
+                }
+                affect_probe_layer = layer;
+                llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) layer, true);
+                affect_probe_ok = true;
+                SRV_INF("affect: probe readout on layer %d (scale %.2f)\n", layer, (double) affect_probe_scale);
+            }
         }
     }
 
@@ -1374,6 +1404,52 @@ public:
         if (llama_set_adapter_cvec(ctx, blend.data(), blend.size(), affect_steer_n_embd, affect_steer_il_start, affect_steer_il_end) != 0) {
             SRV_WRN("%s", "affect: failed to apply the steering blend\n");
         }
+    }
+
+    // Phase 6.1: read the residual stream that produced the just-sampled token at the probe layer,
+    // project it on the per-emotion directions (cosine alignment) and feed the result back into
+    // the state as SELF_APPRAISE. One token per decode here, so row 0 is the current token.
+    void affect_probe_read(struct common_sampler * smpl) {
+        if (!affect_probe_ok || affect_probe_scale <= 0.0f || smpl == nullptr || ctx_tgt == nullptr) {
+            return;
+        }
+        const float * h = llama_get_embeddings_layer_inp(ctx_tgt, (uint32_t) affect_probe_layer);
+        if (h == nullptr) {
+            return;
+        }
+
+        const int32_t n_embd = affect_steer_n_embd;
+        const size_t  off    = (size_t) (affect_probe_layer - 1) * n_embd;
+
+        float hnorm = 0.0f;
+        for (int32_t i = 0; i < n_embd; ++i) {
+            hnorm += h[i] * h[i];
+        }
+        if (hnorm <= 1e-12f) {
+            return;
+        }
+        hnorm = sqrtf(hnorm);
+
+        float stim[LLAMA_AFFECT_N_EMOTIONS] = {};
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS && e < (int) affect_steer.size(); ++e) {
+            const auto & dir = affect_steer[e];
+            if (dir.size() < off + (size_t) n_embd) {
+                continue;
+            }
+            float dot = 0.0f;
+            float dnorm = 0.0f;
+            for (int32_t i = 0; i < n_embd; ++i) {
+                dot   += h[i] * dir[off + i];
+                dnorm += dir[off + i] * dir[off + i];
+            }
+            if (dnorm <= 1e-12f) {
+                continue;
+            }
+            const float cos = dot / (hnorm * sqrtf(dnorm));
+            stim[e] = std::max(0.0f, std::min(1.0f, cos * affect_probe_scale));
+        }
+
+        common_sampler_affect_apply_event(smpl, stim, LLAMA_AFFECT_SOURCE_SELF_APPRAISE);
     }
 
     server_context_impl() {
@@ -2633,17 +2709,55 @@ private:
                     common_sampler_affect_set_state(slot.smpl.get(), &affect_state);
                 }
             }
-            const common_chat_msg_span * last_user = nullptr;
-            for (const auto & span : task.params.message_spans.spans) {
-                if (span.role == COMMON_CHAT_ROLE_USER) {
-                    last_user = &span;
+
+            // the raw text gives the pragmatics (negation, emphasis, intent); the token spans are the fallback
+            const float gain = task.params.sampling.affect_gain > 0.0f ? task.params.sampling.affect_gain : 1.0f;
+            bool appraised = false;
+            if (!task.affect_text.empty()) {
+                llama_affect_state st;
+                if (common_sampler_affect_get_state(slot.smpl.get(), &st)) {
+                    if (!affect_table.empty()) {
+                        appraised = llama_affect_state_appraise_text(&st, vocab, affect_table.data(),
+                                task.affect_text.c_str(), LLAMA_AFFECT_SOURCE_INPUT, gain);
+                    } else {
+                        appraised = llama_affect_state_appraise_intent(&st, task.affect_text.c_str(), gain);
+                    }
+                    if (appraised) {
+                        common_sampler_affect_set_state(slot.smpl.get(), &st);
+                    }
+                }
+                if (appraised) {
+                    int32_t ids[4];
+                    const int32_t n_int = llama_affect_classify_intent(task.affect_text.c_str(), ids, 4);
+                    std::string names;
+                    for (int32_t i = 0; i < n_int && i < 4; ++i) {
+                        if (i > 0) {
+                            names += ",";
+                        }
+                        names += llama_affect_intent_name(ids[i]);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(affect_mutex);
+                        affect_last_intent = names;
+                    }
+                    SLT_DBG(slot, "affect: appraised the user message (%zu chars, intent: %s)\n",
+                            task.affect_text.size(), names.c_str());
                 }
             }
-            if (last_user != nullptr && last_user->len > 0 && last_user->pos < task.tokens.size()) {
-                const llama_tokens & toks = task.tokens.get_tokens();
-                const size_t len = std::min(last_user->len, toks.size() - last_user->pos);
-                if (common_sampler_affect_observe(slot.smpl.get(), toks.data() + last_user->pos, len, LLAMA_AFFECT_SOURCE_INPUT)) {
-                    SLT_DBG(slot, "affect: appraised %zu tokens of the user message\n", len);
+
+            if (!appraised) {
+                const common_chat_msg_span * last_user = nullptr;
+                for (const auto & span : task.params.message_spans.spans) {
+                    if (span.role == COMMON_CHAT_ROLE_USER) {
+                        last_user = &span;
+                    }
+                }
+                if (last_user != nullptr && last_user->len > 0 && last_user->pos < task.tokens.size()) {
+                    const llama_tokens & toks = task.tokens.get_tokens();
+                    const size_t len = std::min(last_user->len, toks.size() - last_user->pos);
+                    if (common_sampler_affect_observe(slot.smpl.get(), toks.data() + last_user->pos, len, LLAMA_AFFECT_SOURCE_INPUT)) {
+                        SLT_DBG(slot, "affect: appraised %zu tokens of the user message\n", len);
+                    }
                 }
             }
         }
@@ -5660,6 +5774,11 @@ private:
 
             common_sampler_accept(slot.smpl.get(), id, true);
 
+            // affect probe: the hidden state that produced this token feeds back into the state
+            if (!slot.can_speculate()) {
+                affect_probe_read(slot.smpl.get());
+            }
+
             // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
             const int64_t t_now = ggml_time_us();
 
@@ -6154,6 +6273,24 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
 
+        // the raw text of the last user message, for the affect appraisal (pragmatics need the text)
+        std::string affect_text;
+        try {
+            const json req_body = json::parse(req.body);
+            if (req_body.contains("messages") && req_body.at("messages").is_array()) {
+                const auto msgs = common_chat_msgs_parse_oaicompat(req_body.at("messages"));
+                for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+                    if (it->role != "user") {
+                        continue;
+                    }
+                    affect_text = it->content.empty() ? it->render_content() : it->content;
+                    break;
+                }
+            }
+        } catch (...) {
+            // not a chat-shaped body: no text, the token spans still work
+        }
+
         for (size_t i = 0; i < inputs.size(); i++) {
             // the cross attention reads the output of one encode, a long audio gives one media chunk per segment
             // TODO: one task per media chunk, then join the transcripts
@@ -6173,6 +6310,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     data);
 
             task.apply_chat_session(chat_session);
+            task.affect_text = affect_text;
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
@@ -7285,6 +7423,10 @@ void server_routes::init_routes() {
             out["adaptation"][llama_affect_emotion_name(e)] = st.adaptation[e];
         }
         out["n_memory"] = st.n_memory;
+        {
+            std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+            out["last_intent"] = ctx_server.affect_last_intent;
+        }
 
         res->ok(out);
         return res;
@@ -7318,13 +7460,12 @@ void server_routes::init_routes() {
                 res->error(format_error_response("inject_text needs a non-empty \"text\"", ERROR_TYPE_INVALID_REQUEST));
                 return res;
             }
-            if (ctx_server.affect_table.empty()) {
-                res->error(format_error_response("no affect table loaded; start the server with --affect-table", ERROR_TYPE_NOT_SUPPORTED));
-                return res;
-            }
 
-            const bool ok = llama_affect_state_appraise_text(&st, ctx_server.vocab, ctx_server.affect_table.data(),
-                    text.c_str(), source, gain);
+            // with a table: words + modifiers + intent; without one: intent only
+            const bool ok = !ctx_server.affect_table.empty()
+                ? llama_affect_state_appraise_text(&st, ctx_server.vocab, ctx_server.affect_table.data(),
+                        text.c_str(), source, gain)
+                : llama_affect_state_appraise_intent(&st, text.c_str(), gain);
             if (!ok) {
                 res->error(format_error_response("text appraisal failed", ERROR_TYPE_SERVER));
                 return res;

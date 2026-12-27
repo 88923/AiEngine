@@ -278,6 +278,8 @@ struct common_params_sampling {
     std::string affect_state_path;             // optional: persist the affect state between server runs
     std::string affect_steer_dir;              // optional: directory with per-emotion control vectors (<emotion>.gguf)
     float   affect_steer_scale       = 0.5f;   // forward-pass steering scale (0.0 = disabled)
+    float   affect_probe             = 0.0f;   // hidden-state probe readout strength (0.0 = disabled)
+    int32_t affect_probe_layer       = -1;     // probe layer (-1 = two thirds of the depth)
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

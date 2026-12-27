@@ -4,7 +4,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-HF_DEFAULT_REPO = "Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF"
+# abliterated ("heretic") finetune of Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B: same Qwen3.5 arch,
+# tokenizer and MTP head, no refusal bias. Set --hf-repo Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF
+# for the original.
+HF_DEFAULT_REPO = "mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF"
+# exact file the launcher looks for in models/; when absent it downloads it even if other
+# models are lying around (see StartupCode/model.py)
+HF_DEFAULT_FILE = "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q4_K_M.gguf"
 
 EMOTIONS = [
     "joy", "sadness", "anger", "fear", "anxiety", "disgust", "surprise",

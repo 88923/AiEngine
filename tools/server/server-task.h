@@ -191,6 +191,10 @@ struct server_task {
     task_params   params;
     server_tokens tokens;
 
+    // raw text of the last user message, for the affect appraisal (pragmatics need the text,
+    // not only the token ids); empty when the task did not come from a chat request
+    std::string affect_text;
+
     // only used by CLI, this allow tokenizing CLI inputs on server side
     // we need this because mtmd_context and vocab are not accessible outside of server_context
     bool                    cli = false;
@@ -339,6 +343,7 @@ struct server_task {
         copy.params    = params;
         copy.type      = type;
         copy.tokens    = tokens.clone();
+        copy.affect_text = affect_text;
         copy.id_slot   = -1; // child tasks cannot specify slot
 
         // use different sampling seed for each child

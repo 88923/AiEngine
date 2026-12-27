@@ -1549,13 +1549,16 @@ extern "C" {
 
 #define LLAMA_AFFECT_N_EMOTIONS  21
 #define LLAMA_AFFECT_N_CHEMICALS 24
-#define LLAMA_AFFECT_N_REGARD    4
+#define LLAMA_AFFECT_N_REGARD    5
 
+    /// Regard: how the model holds the user. Bipolar dimensions live in [-1, 1]
+    /// (0 = neutral), familiarity is unipolar in [0, 1].
     enum llama_affect_regard_id {
-        LLAMA_AFFECT_REGARD_TRUST = 0,       // how much the user's words are trusted
-        LLAMA_AFFECT_REGARD_RESPECT,         // how much weight their appraisal carries
-        LLAMA_AFFECT_REGARD_AFFECTION,       // how warmly the user is held
-        LLAMA_AFFECT_REGARD_FAMILIARITY,     // how well the user is known
+        LLAMA_AFFECT_REGARD_TRUST = 0,       // +1 trust .. -1 distrust
+        LLAMA_AFFECT_REGARD_RESPECT,         // +1 respect .. -1 contempt (disrespect)
+        LLAMA_AFFECT_REGARD_AFFECTION,       // +1 love .. -1 hate
+        LLAMA_AFFECT_REGARD_FEAR,            // +1 afraid of the user .. -1 safe with the user
+        LLAMA_AFFECT_REGARD_FAMILIARITY,     // 0 unknown .. 1 intimate (unipolar)
     };
 
     enum llama_affect_source {
@@ -1566,6 +1569,7 @@ extern "C" {
         LLAMA_AFFECT_SOURCE_EMPATHY,
         LLAMA_AFFECT_SOURCE_MEMORY,
         LLAMA_AFFECT_SOURCE_SELF_APPRAISE,
+        LLAMA_AFFECT_SOURCE_INTENT,       // what the words mean (pragmatics), not which words they are
     };
 
     /// @details Engine-level affect state: 21 emotions and 24 chemicals, all in [0, 1].
@@ -1588,7 +1592,7 @@ extern "C" {
         float emotions  [LLAMA_AFFECT_N_EMOTIONS];
         float chemicals [LLAMA_AFFECT_N_CHEMICALS];
         float baselines [LLAMA_AFFECT_N_CHEMICALS]; // allostasis: traits drift over time
-        float regard    [LLAMA_AFFECT_N_REGARD];    // how highly the user is regarded (trust, respect, affection, familiarity)
+        float regard    [LLAMA_AFFECT_N_REGARD];    // how the user is held: trust, respect, affection, fear (bipolar -1..1), familiarity (0..1)
         float adaptation[LLAMA_AFFECT_N_EMOTIONS];  // habituation per emotion
         struct llama_affect_memory memory[LLAMA_AFFECT_N_MEMORY]; // emotional memories (persisted)
         int32_t n_memory;
@@ -1644,10 +1648,23 @@ extern "C" {
     LLAMA_API void llama_affect_state_default(struct llama_affect_state * state);
 
     /// @details Appraise raw text into an affect state through the token affect table
-    /// (the same stimulus path the sampler uses). Returns false on bad input.
+    /// (the same stimulus path the sampler uses), including the modifiers (negation,
+    /// intensifiers, emphasis) and the intent (pragmatic) appraisal. Returns false on bad input.
     LLAMA_API bool llama_affect_state_appraise_text(struct llama_affect_state * state,
             const struct llama_vocab * vocab, const uint16_t * token_affect,
             const char * text, int32_t source, float gain);
+
+    /// @details Appraise only the intent of raw text (what the words mean: praise, insult,
+    /// apology, threat, request, ...) into an affect state. No vocabulary needed.
+    LLAMA_API bool llama_affect_state_appraise_intent(struct llama_affect_state * state,
+            const char * text, float gain);
+
+    /// @details Classify the intents of raw text. Fills ids with the matched intent indices
+    /// (valid for llama_affect_intent_name()) and returns how many were matched.
+    LLAMA_API int32_t llama_affect_classify_intent(const char * text, int32_t * ids, int32_t max_ids);
+
+    /// @details Name of an intent index from llama_affect_classify_intent().
+    LLAMA_API const char * llama_affect_intent_name(int32_t intent);
 
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
