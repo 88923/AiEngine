@@ -136,6 +136,7 @@ enum common_sampler_type {
     COMMON_SAMPLER_TYPE_PENALTIES   = 10,
     COMMON_SAMPLER_TYPE_TOP_N_SIGMA = 11,
     COMMON_SAMPLER_TYPE_ADAPTIVE_P  = 12,
+    COMMON_SAMPLER_TYPE_AFFECT      = 13,
 };
 
 // dimensionality reduction methods, used by cvector-generator
@@ -265,6 +266,21 @@ struct common_params_sampling {
     bool    ignore_eos         = false;
     bool    no_perf            = false;  // disable performance metrics
     bool    timing_per_token   = false;
+
+    // engine-level affect sampler ("feelings" inside the inference loop)
+    float   affect_beta              = 0.0f;   // logit bias strength (0.0 = disabled)
+    float   affect_gain              = 0.02f;  // state update gain per accepted token
+    float   affect_half_life         = 300.0f; // seconds until the state decays halfway to baseline (<= 0.0 = no decay)
+    float   affect_clamp             = 1.5f;   // max absolute logit bias per token (<= 0.0 = no clamp)
+    float   affect_temp              = 0.0f;   // arousal -> temperature modulation strength (0.0 = disabled)
+    float   affect_valence           = 0.0f;   // initial state
+    float   affect_arousal           = 0.0f;
+    float   affect_dominance         = 0.0f;
+    float   affect_baseline_valence   = 0.0f;  // state that decay converges to
+    float   affect_baseline_arousal   = 0.0f;
+    float   affect_baseline_dominance = 0.0f;
+    bool    affect_update            = true;   // update the state from accepted tokens
+    std::string affect_table;                  // path to the token affect table (float32 [n_vocab * 3])
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

@@ -722,112 +722,21 @@ static llama_model * mtmd_owned_llama_load(const char * fname, ggml_backend_dev_
 }
 
 // yue2: the NAR layers are a qwen3 text model
-static llama_model * mtmd_yue2_nar_load(const char * fname, ggml_backend_dev_t device, const mtmd_hparams & hparams) {
-    const llm_arch arch = LLM_ARCH_QWEN3;
-    gguf_context_ptr gdst(gguf_init_empty());
-    auto key = [&](llm_kv kv) { return llama_arch_kv_name(arch, kv); };
-    gguf_set_val_str(gdst.get(), key(LLM_KV_GENERAL_ARCHITECTURE).c_str(), llama_arch_name(arch));
-    gguf_set_val_str(gdst.get(), key(LLM_KV_TOKENIZER_MODEL).c_str(),       "none");
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_VOCAB_SIZE).c_str(),                    1);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_CONTEXT_LENGTH).c_str(),                mtmd_graph_yue2_gen::n_ctx_max);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_EMBEDDING_LENGTH).c_str(),              hparams.n_embd);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_FEED_FORWARD_LENGTH).c_str(),           hparams.n_ff);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_BLOCK_COUNT).c_str(),                   hparams.n_layer);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_ATTENTION_HEAD_COUNT).c_str(),          hparams.n_head);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_ATTENTION_HEAD_COUNT_KV).c_str(),       hparams.n_head_kv);
-    gguf_set_val_f32(gdst.get(), key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS).c_str(),   hparams.eps);
-    gguf_set_val_f32(gdst.get(), key(LLM_KV_ROPE_FREQ_BASE).c_str(),                mtmd_graph_yue2_gen::rope_theta);
-
-    size_t n_tensors = 0;
-    llama_model * model = mtmd_owned_llama_load(fname, device, gdst.get(), "a.gen.nar.", n_tensors);
-    if (n_tensors != (size_t) hparams.n_layer * 11 + 1) {
-        llama_model_free(model);
-        throw std::runtime_error("yue2: unexpected NAR tensors in the mmproj");
-    }
-    return model;
+static llama_model * mtmd_yue2_nar_load(const char * fname, ggml_backend_dev_t device, const mtmd_hparams & hparams) 
+{
+    throw std::runtime_error("mtmd: yue2 audio models are not supported in this engine build");
 }
 
 // tiny-voca: the prosody and acoustic stacks, same arch as the text model
-static llama_model * mtmd_tiny_voca_stack_load(const char * fname, ggml_backend_dev_t device, const mtmd_hparams & hparams, const char * prefix, int n_layer) {
-    const llm_arch arch = LLM_ARCH_TINY_VOCA;
-    gguf_context_ptr gdst(gguf_init_empty());
-    auto key = [&](llm_kv kv) { return llama_arch_kv_name(arch, kv); };
-    gguf_set_val_str(gdst.get(), key(LLM_KV_GENERAL_ARCHITECTURE).c_str(), llama_arch_name(arch));
-    gguf_set_val_str(gdst.get(), key(LLM_KV_TOKENIZER_MODEL).c_str(),       "none");
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_VOCAB_SIZE).c_str(),                    1);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_CONTEXT_LENGTH).c_str(),                mtmd_graph_tiny_voca::n_max_frames);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_EMBEDDING_LENGTH).c_str(),              hparams.n_embd);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_FEED_FORWARD_LENGTH).c_str(),           hparams.n_ff);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_BLOCK_COUNT).c_str(),                   n_layer);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_ATTENTION_HEAD_COUNT).c_str(),          hparams.n_head);
-    gguf_set_val_u32(gdst.get(), key(LLM_KV_ATTENTION_HEAD_COUNT_KV).c_str(),       hparams.n_head);
-    gguf_set_val_f32(gdst.get(), key(LLM_KV_ATTENTION_LAYERNORM_EPS).c_str(),       hparams.eps);
-    gguf_set_val_f32(gdst.get(), key(LLM_KV_ROPE_FREQ_BASE).c_str(),                mtmd_graph_tiny_voca::rope_theta);
-    gguf_set_val_bool(gdst.get(), key(LLM_KV_ATTENTION_CAUSAL).c_str(),             false);
-
-    size_t n_tensors = 0;
-    llama_model * model = mtmd_owned_llama_load(fname, device, gdst.get(), prefix, n_tensors);
-    if (n_tensors != (size_t) n_layer * 18 + 2) {
-        llama_model_free(model);
-        throw std::runtime_error(mtmd_format("tiny_voca: unexpected tensors under %s in the mmproj", prefix));
-    }
-    return model;
+static llama_model * mtmd_tiny_voca_stack_load(const char * fname, ggml_backend_dev_t device, const mtmd_hparams & hparams, const char * prefix, int n_layer) 
+{
+    throw std::runtime_error("mtmd: tiny-voca audio models are not supported in this engine build");
 }
 
 // voxcpm2: the residual LM is a granite text model with RoPE off, its sizes come from the tensor shapes
-static llama_model * mtmd_voxcpm2_res_load(const char * fname, ggml_backend_dev_t device, const mtmd_hparams & hparams) {
-    using g = mtmd_graph_voxcpm2_gen;
-    ggml_context * meta = nullptr;
-    gguf_init_params gparams = { /*no_alloc =*/ true, /*ctx =*/ &meta };
-    gguf_context_ptr gsrc(gguf_init_from_file(fname, gparams));
-    ggml_context_ptr meta_ptr(meta);
-    if (!gsrc) {
-        throw std::runtime_error(mtmd_format("failed to read %s", fname));
-    }
-    auto shape = [&](const char * name) {
-        const ggml_tensor * t = ggml_get_tensor(meta, name);
-        if (!t) {
-            throw std::runtime_error(mtmd_format("voxcpm2: missing tensor %s", name));
-        }
-        return t;
-    };
-    uint32_t n_layer = 0;
-    while (ggml_get_tensor(meta, mtmd_format("a.gen.res.blk.%u.attn_norm.weight", n_layer).c_str())) {
-        n_layer++;
-    }
-    const ggml_tensor * q    = shape("a.gen.res.blk.0.attn_q.weight");
-    const ggml_tensor * k    = shape("a.gen.res.blk.0.attn_k.weight");
-    const ggml_tensor * gate = shape("a.gen.res.blk.0.ffn_gate.weight");
-    if (q->ne[1] % g::head_dim != 0 || k->ne[1] % g::head_dim != 0) {
-        throw std::runtime_error(mtmd_format("voxcpm2: the residual LM heads are not of size %d", g::head_dim));
-    }
-
-    const llm_arch arch = LLM_ARCH_GRANITE;
-    gguf_context_ptr gdst(gguf_init_empty());
-    gguf_context * dst = gdst.get();
-    auto key = [&](llm_kv kv) { return llama_arch_kv_name(arch, kv); };
-    gguf_set_val_str (dst, key(LLM_KV_GENERAL_ARCHITECTURE).c_str(), llama_arch_name(arch));
-    gguf_set_val_str (dst, key(LLM_KV_TOKENIZER_MODEL).c_str(),       "none");
-    gguf_set_val_u32 (dst, key(LLM_KV_VOCAB_SIZE).c_str(),                    1);
-    gguf_set_val_u32 (dst, key(LLM_KV_CONTEXT_LENGTH).c_str(),                g::n_ctx_res);
-    gguf_set_val_u32 (dst, key(LLM_KV_EMBEDDING_LENGTH).c_str(),              (uint32_t) q->ne[0]);
-    gguf_set_val_u32 (dst, key(LLM_KV_FEED_FORWARD_LENGTH).c_str(),           (uint32_t) gate->ne[1]);
-    gguf_set_val_u32 (dst, key(LLM_KV_BLOCK_COUNT).c_str(),                   n_layer);
-    gguf_set_val_u32 (dst, key(LLM_KV_ATTENTION_HEAD_COUNT).c_str(),          (uint32_t) (q->ne[1] / g::head_dim));
-    gguf_set_val_u32 (dst, key(LLM_KV_ATTENTION_HEAD_COUNT_KV).c_str(),       (uint32_t) (k->ne[1] / g::head_dim));
-    gguf_set_val_u32 (dst, key(LLM_KV_ATTENTION_KEY_LENGTH).c_str(),          g::head_dim); // kv_channels, may differ from n_embd / n_head
-    gguf_set_val_u32 (dst, key(LLM_KV_ATTENTION_VALUE_LENGTH).c_str(),        g::head_dim);
-    gguf_set_val_f32 (dst, key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS).c_str(),   hparams.eps);
-    gguf_set_val_f32 (dst, key(LLM_KV_LOGIT_SCALE).c_str(),                   1.0f);
-    gguf_set_val_bool(dst, key(LLM_KV_ROPE_SCALING_FINETUNED).c_str(),        false);
-
-    size_t n_tensors = 0;
-    llama_model * model = mtmd_owned_llama_load(fname, device, dst, "a.gen.res.", n_tensors);
-    if (n_tensors != (size_t) n_layer * 9 + 1) {
-        llama_model_free(model);
-        throw std::runtime_error("voxcpm2: unexpected residual LM tensors in the mmproj");
-    }
-    return model;
+static llama_model * mtmd_voxcpm2_res_load(const char * fname, ggml_backend_dev_t device, const mtmd_hparams & hparams) 
+{
+    throw std::runtime_error("mtmd: voxcpm2 audio models are not supported in this engine build");
 }
 
 struct mtmd_context {

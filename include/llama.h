@@ -1547,6 +1547,40 @@ extern "C" {
     /// @details Dynamic temperature implementation (a.k.a. entropy) described in the paper https://arxiv.org/abs/2309.02772.
     LLAMA_API struct llama_sampler * llama_sampler_init_temp_ext   (float   t, float   delta, float exponent);
 
+    /// @details Engine-level affect state: a persistent 3-axis "feelings" state (valence, arousal, dominance)
+    /// that lives inside the inference loop. No prompt tokens are involved.
+    struct llama_affect_state {
+        float valence;   // [-1.0, 1.0] unpleasant .. pleasant
+        float arousal;   // [-1.0, 1.0] calm .. energized
+        float dominance; // [-1.0, 1.0] submissive .. in control
+    };
+
+    struct llama_affect_params {
+        int32_t n_vocab;             // vocabulary size of the model
+        const float * token_affect;  // optional, [n_vocab * 3]: valence, arousal, dominance per token; NULL = zero table
+        float beta;                  // logit bias strength (0.0 = no logit bias)
+        float gain;                  // state update gain per accepted token (0.0 = no update)
+        float half_life;             // seconds until the state decays halfway to baseline (<= 0.0 = no decay)
+        float clamp;                 // max absolute logit bias applied to a token (<= 0.0 = no clamp)
+        float temp_arousal;          // arousal -> temperature modulation strength (0.0 = disabled)
+        bool  update_from_tokens;    // update the state when tokens are accepted
+        struct llama_affect_state state;    // initial state
+        struct llama_affect_state baseline; // state that decay converges to
+    };
+
+    /// @details Affect sampler: keeps the affect state inside the sampler, updates it from accepted
+    /// tokens through a per-token affect table, decays it over time, and biases the logits of the
+    /// candidate tokens according to the current state.
+    LLAMA_API struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_params * params);
+
+    /// @details Read the current affect state of a sampler created by llama_sampler_init_affect().
+    /// Returns false if the sampler is not an affect sampler.
+    LLAMA_API bool llama_sampler_affect_get_state(const struct llama_sampler * smpl, struct llama_affect_state * state);
+
+    /// @details Overwrite the current affect state of a sampler created by llama_sampler_init_affect().
+    /// Returns false if the sampler is not an affect sampler.
+    LLAMA_API bool llama_sampler_affect_set_state(struct llama_sampler * smpl, const struct llama_affect_state * state);
+
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 

@@ -12,6 +12,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <random>
 #include <unordered_map>
 #include <vector>
@@ -191,7 +192,35 @@ std::string common_params_sampling::print() const {
             top_k, top_p, min_p, xtc_probability, xtc_threshold, typ_p, top_n_sigma, temp,
             mirostat, mirostat_eta, mirostat_tau, adaptive_target, adaptive_decay);
 
-    return std::string(result);
+    return std::string(result) + string_format(
+            "\n\taffect_beta = %.3f, affect_gain = %.3f, affect_half_life = %.1f, affect_temp = %.3f, affect_table = %s",
+            affect_beta, affect_gain, affect_half_life, affect_temp, affect_table.c_str());
+}
+
+static std::vector<float> common_load_affect_table(const std::string & path, int32_t n_vocab) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) {
+        throw std::runtime_error("failed to open affect table: " + path);
+    }
+
+    const std::streamsize n_bytes = f.tellg();
+    f.seekg(0, std::ios::beg);
+
+    const size_t n_expected = (size_t) n_vocab * 3;
+
+    if (n_bytes != (std::streamsize) (n_expected * sizeof(float))) {
+        throw std::runtime_error(
+                "affect table size mismatch: got " + std::to_string(n_bytes) +
+                " bytes, expected " + std::to_string(n_expected * sizeof(float)) +
+                " for n_vocab = " + std::to_string(n_vocab));
+    }
+
+    std::vector<float> table(n_expected);
+    if (!f.read(reinterpret_cast<char *>(table.data()), n_bytes)) {
+        throw std::runtime_error("failed to read affect table: " + path);
+    }
+
+    return table;
 }
 
 struct common_sampler * common_sampler_init(
@@ -360,6 +389,40 @@ struct common_sampler * common_sampler_init(
 
         bool use_adaptive_p = false; // see below
 
+        auto make_affect_sampler = [&]() -> llama_sampler * {
+            const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+
+            std::vector<float> token_affect;
+            if (!params.affect_table.empty()) {
+                token_affect = common_load_affect_table(params.affect_table, n_vocab);
+            }
+
+            llama_affect_params aparams = {};
+            aparams.n_vocab            = n_vocab;
+            aparams.token_affect       = token_affect.empty() ? nullptr : token_affect.data();
+            aparams.beta               = params.affect_beta;
+            aparams.gain               = params.affect_gain;
+            aparams.half_life          = params.affect_half_life;
+            aparams.clamp              = params.affect_clamp;
+            aparams.temp_arousal       = params.affect_temp;
+            aparams.update_from_tokens = params.affect_update;
+            aparams.state              = { params.affect_valence, params.affect_arousal, params.affect_dominance };
+            aparams.baseline           = { params.affect_baseline_valence, params.affect_baseline_arousal, params.affect_baseline_dominance };
+
+            auto * smpl_affect = llama_sampler_init_affect(&aparams);
+
+            LOG_INF("%s: affect sampler enabled: beta = %.3f, gain = %.3f, half_life = %.1fs, temp = %.3f, state = [%.2f, %.2f, %.2f]\n",
+                    __func__, aparams.beta, aparams.gain, aparams.half_life, aparams.temp_arousal,
+                    aparams.state.valence, aparams.state.arousal, aparams.state.dominance);
+
+            return smpl_affect;
+        };
+
+        const bool has_affect = std::find(params.samplers.begin(), params.samplers.end(), COMMON_SAMPLER_TYPE_AFFECT) != params.samplers.end();
+        if ((params.affect_beta != 0.0f || params.affect_temp != 0.0f) && !has_affect) {
+            samplers.push_back(make_affect_sampler());
+        }
+
         for (const auto & cnstr : params.samplers) {
             switch (cnstr) {
                 case COMMON_SAMPLER_TYPE_DRY:
@@ -407,6 +470,9 @@ struct common_sampler * common_sampler_init(
                     // so we know to add the sampler at the very end.
                     use_adaptive_p = true;
                     break;
+                case COMMON_SAMPLER_TYPE_AFFECT:
+                    samplers.push_back(make_affect_sampler());
+                    break;
                 default:
                     GGML_ASSERT(false && "unknown sampler type");
             }
@@ -429,6 +495,10 @@ struct common_sampler * common_sampler_init(
         samplers.push_back(llama_sampler_init_mirostat_v2(params.seed, params.mirostat_tau, params.mirostat_eta));
     } else {
         GGML_ASSERT(false && "unknown mirostat version");
+    }
+
+    if (params.mirostat != 0 && (params.affect_beta != 0.0f || params.affect_temp != 0.0f)) {
+        LOG_WRN("%s: affect sampler is not supported with mirostat, disabling\n", __func__);
     }
 
     for (auto * smpl : samplers) {
@@ -1039,6 +1109,7 @@ char common_sampler_type_to_chr(enum common_sampler_type cnstr) {
         case COMMON_SAMPLER_TYPE_INFILL:      return 'i';
         case COMMON_SAMPLER_TYPE_PENALTIES:   return 'e';
         case COMMON_SAMPLER_TYPE_ADAPTIVE_P:  return 'a';
+        case COMMON_SAMPLER_TYPE_AFFECT:      return 'f';
         default : return '?';
     }
 }
@@ -1056,6 +1127,7 @@ std::string common_sampler_type_to_str(enum common_sampler_type cnstr) {
         case COMMON_SAMPLER_TYPE_INFILL:      return "infill";
         case COMMON_SAMPLER_TYPE_PENALTIES:   return "penalties";
         case COMMON_SAMPLER_TYPE_ADAPTIVE_P:  return "adaptive_p";
+        case COMMON_SAMPLER_TYPE_AFFECT:      return "affect";
         default : return "";
     }
 }
@@ -1075,7 +1147,8 @@ std::vector<common_sampler_type> common_sampler_types_from_names(const std::vect
             { "xtc",         COMMON_SAMPLER_TYPE_XTC         },
             { "infill",      COMMON_SAMPLER_TYPE_INFILL      },
             { "penalties",   COMMON_SAMPLER_TYPE_PENALTIES   },
-            { "adaptive_p",  COMMON_SAMPLER_TYPE_ADAPTIVE_P  }
+            { "adaptive_p",  COMMON_SAMPLER_TYPE_ADAPTIVE_P  },
+            { "affect",      COMMON_SAMPLER_TYPE_AFFECT      }
         };
         std::unordered_map<std::string, common_sampler_type> alias_name_map;
         for (const auto & entry : canonical_name_map) {
@@ -1135,6 +1208,7 @@ std::vector<common_sampler_type> common_sampler_types_from_chars(const std::stri
         { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_INFILL),      COMMON_SAMPLER_TYPE_INFILL },
         { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_PENALTIES),   COMMON_SAMPLER_TYPE_PENALTIES },
         { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_ADAPTIVE_P),  COMMON_SAMPLER_TYPE_ADAPTIVE_P },
+        { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_AFFECT),      COMMON_SAMPLER_TYPE_AFFECT },
     };
 
     std::vector<common_sampler_type> samplers;

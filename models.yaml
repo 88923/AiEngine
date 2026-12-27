@@ -1,0 +1,51 @@
+# Model profiles supported by this engine build.
+#
+# The engine only accepts the architectures listed here:
+#   qwen35     -> Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B (and the Qwen3.5 family)
+#   deepseek4  -> DeepSeek-V4 / DeepSeek-V4-Flash
+#   deepseek41 -> DeepSeek-V4.1
+#   llama      -> DeepSeek-R1-Distill-Llama-8B (and the Llama family)
+#
+# Each profile also names the affect table built for that model
+# (python scripts/build_affect_table.py --model <file.gguf>).
+
+active: deepseek-v4-pro-qwen3.5-9b
+
+profiles:
+  # --- main target now: runs on a 12 GB RTX 3060 (Q4_K_M ~5.4 GB) -----------
+  deepseek-v4-pro-qwen3.5-9b:
+    model: models/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf
+    arch: qwen35
+    affect_table: models/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.affect.bin
+    # optional vision projector (skip for text-only, saves ~1.7 GB):
+    # mmproj: models/mmproj-F16.gguf
+    context: 8192
+    reasoning: auto
+    capabilities: [text, vision, thinking, tools]
+
+  # --- optional Llama-8B slot: DeepSeek-R1-Distill-Llama-8B ----------------
+  deepseek-r1-distill-llama-8b:
+    model: models/DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf
+    arch: llama
+    affect_table: models/DeepSeek-R1-Distill-Llama-8B-Q4_K_M.affect.bin
+    context: 8192
+    reasoning: deepseek
+    capabilities: [text, thinking]
+
+  # --- later / bigger hardware: real DeepSeek V4 ---------------------------
+  deepseek-v4-flash:
+    model: models/DeepSeek-V4-Flash-*.gguf
+    arch: deepseek4
+    affect_table: models/DeepSeek-V4-Flash.affect.bin
+    context: 32768
+    reasoning: deepseek
+    capabilities: [text, thinking, tools]
+
+  # --- much later / server class: DeepSeek V4.1 ----------------------------
+  deepseek-v4.1-flash:
+    model: models/DeepSeek-V4.1-Flash-*-00001-of-*.gguf
+    arch: deepseek41
+    affect_table: models/DeepSeek-V4.1-Flash.affect.bin
+    context: 32768
+    reasoning: deepseek
+    capabilities: [text, vision, thinking, tools]
