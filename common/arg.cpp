@@ -2138,6 +2138,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--affect-length"}, "N",
+        string_format("engine-level affect: emotion -> length control, EOS logit bias strength (default: %.2f, 0.0 = disabled)", (double) params.sampling.affect_len),
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_len = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--affect-state"}, "PATH",
+        "engine-level affect: persist the affect state between server runs in a JSON file",
+        [](common_params & params, const std::string & value) {
+            params.sampling.affect_state_path = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--affect-table"}, "PATH",
         "engine-level affect: path to the token affect table (float16 [n_vocab * 21])",
         [](common_params & params, const std::string & value) {

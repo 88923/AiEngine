@@ -272,8 +272,10 @@ struct common_params_sampling {
     float   affect_gain              = 1.0f;   // global stimulus gain multiplier
     float   affect_clamp             = 1.5f;   // max absolute logit bias per token (<= 0.0 = no clamp)
     float   affect_temp              = 0.0f;   // charge -> temperature modulation strength (0.0 = disabled)
+    float   affect_len               = 0.0f;   // emotion -> length control (EOS logit bias strength, 0.0 = disabled)
     bool    affect_update            = true;   // update the state from accepted tokens
     std::string affect_table;                  // path to the token affect table (float16 [n_vocab * 21])
+    std::string affect_state_path;             // optional: persist the affect state between server runs
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

@@ -178,7 +178,7 @@ static inline float llama_affect_clamp01(float v) {
 }
 
 static inline float llama_affect_dev(const struct llama_affect * a, int chem) {
-    return a->state.chemicals[chem] - LLAMA_AFFECT_CHEMICALS[chem].baseline;
+    return a->state.chemicals[chem] - a->state.baselines[chem];
 }
 
 void llama_affect_reset(struct llama_affect * a) {
@@ -188,6 +188,7 @@ void llama_affect_reset(struct llama_affect * a) {
     }
     for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
         a->state.chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
+        a->state.baselines[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
     }
     a->t_last_us = 0;
     if (a->rng_state == 0) {
@@ -256,11 +257,20 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
         }
     }
 
-    // chemicals decay towards their baseline
+    // chemicals decay towards their (drifting) baseline
     for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
         const auto & info = LLAMA_AFFECT_CHEMICALS[c];
         const float k = powf(0.5f, dt / info.half_life);
-        a->state.chemicals[c] = info.baseline + (a->state.chemicals[c] - info.baseline) * k;
+        a->state.chemicals[c] = a->state.baselines[c] + (a->state.chemicals[c] - a->state.baselines[c]) * k;
+    }
+
+    // allostasis: a sustained chemical level slowly becomes the new trait baseline
+    {
+        const float k_trait = 1.0f - powf(0.5f, dt / 3600.0f);
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            a->state.baselines[c] = llama_affect_clamp01(
+                    a->state.baselines[c] + (a->state.chemicals[c] - a->state.baselines[c]) * k_trait);
+        }
     }
 
     // chemical -> chemical interactions (explicit step on the deviations from baseline)
@@ -349,5 +359,6 @@ void llama_affect_state_default(struct llama_affect_state * state) {
     }
     for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
         state->chemicals[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
+        state->baselines[c] = LLAMA_AFFECT_CHEMICALS[c].baseline;
     }
 }

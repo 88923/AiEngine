@@ -1153,6 +1153,84 @@ public:
     std::mutex         affect_mutex;
     llama_affect_state affect_state     = {};
     bool               affect_has_state = false;
+    std::string        affect_state_path;
+
+    static json affect_state_to_json(const llama_affect_state & st) {
+        json j;
+        j["emotions"]  = json::object();
+        j["chemicals"] = json::object();
+        j["baselines"] = json::object();
+        for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+            j["emotions"][llama_affect_emotion_name(e)] = st.emotions[e];
+        }
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            j["chemicals"][llama_affect_chemical_name(c)] = st.chemicals[c];
+            j["baselines"][llama_affect_chemical_name(c)] = st.baselines[c];
+        }
+        return j;
+    }
+
+    static void affect_state_from_json(const json & j, llama_affect_state & st) {
+        llama_affect_state_default(&st);
+        const auto read = [&](const char * key, float * dst, int n, const char * (*name_fn)(int32_t)) {
+            if (!j.contains(key)) {
+                return;
+            }
+            const json & obj = j.at(key);
+            if (!obj.is_object()) {
+                return;
+            }
+            for (int i = 0; i < n; ++i) {
+                const char * name = name_fn(i);
+                if (obj.contains(name)) {
+                    const json & v = obj.at(name);
+                    if (v.is_number()) {
+                        dst[i] = std::max(0.0f, std::min(1.0f, v.get<float>()));
+                    }
+                }
+            }
+        };
+        read("emotions",  st.emotions,  LLAMA_AFFECT_N_EMOTIONS,  llama_affect_emotion_name);
+        read("chemicals", st.chemicals, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
+        read("baselines", st.baselines, LLAMA_AFFECT_N_CHEMICALS, llama_affect_chemical_name);
+    }
+
+    void affect_state_load_file() {
+        if (affect_state_path.empty()) {
+            return;
+        }
+        std::ifstream f(affect_state_path);
+        if (!f) {
+            return;
+        }
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (text.empty()) {
+            return;
+        }
+        try {
+            const json j = json::parse(text);
+            llama_affect_state st;
+            affect_state_from_json(j, st);
+            std::lock_guard<std::mutex> lock(affect_mutex);
+            affect_state = st;
+            affect_has_state = true;
+            SRV_INF("affect: loaded state from %s\n", affect_state_path.c_str());
+        } catch (const std::exception & e) {
+            SRV_WRN("affect: failed to load %s: %s\n", affect_state_path.c_str(), e.what());
+        }
+    }
+
+    void affect_state_save_file(const llama_affect_state & st) {
+        if (affect_state_path.empty()) {
+            return;
+        }
+        try {
+            std::ofstream f(affect_state_path);
+            f << affect_state_to_json(st).dump(2);
+        } catch (const std::exception & e) {
+            SRV_WRN("affect: failed to save %s: %s\n", affect_state_path.c_str(), e.what());
+        }
+    }
 
     server_context_impl() {
         mtmd_helper_log_set(common_log_default_callback, nullptr);
@@ -1342,6 +1420,8 @@ private:
         const bool is_resume = sleeping;
 
         params_base = params;
+        affect_state_path = params_base.sampling.affect_state_path;
+        affect_state_load_file();
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
@@ -1743,9 +1823,12 @@ private:
                 if (slot.smpl) {
                     llama_affect_state st;
                     if (common_sampler_affect_get_state(slot.smpl.get(), &st)) {
-                        std::lock_guard<std::mutex> lock(affect_mutex);
-                        affect_state = st;
-                        affect_has_state = true;
+                        {
+                            std::lock_guard<std::mutex> lock(affect_mutex);
+                            affect_state = st;
+                            affect_has_state = true;
+                        }
+                        affect_state_save_file(st);
                     }
                 }
             };
@@ -7012,8 +7095,10 @@ void server_routes::init_routes() {
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
             out["emotions"][llama_affect_emotion_name(e)] = st.emotions[e];
         }
+        out["chemical_baselines"] = json::object();
         for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
             out["chemicals"][llama_affect_chemical_name(c)] = st.chemicals[c];
+            out["chemical_baselines"][llama_affect_chemical_name(c)] = st.baselines[c];
         }
 
         res->ok(out);
@@ -7065,9 +7150,12 @@ void server_routes::init_routes() {
         }
 
         if (action != "get") {
-            std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
-            ctx_server.affect_state = st;
-            ctx_server.affect_has_state = true;
+            {
+                std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+                ctx_server.affect_state = st;
+                ctx_server.affect_has_state = true;
+            }
+            ctx_server.affect_state_save_file(st);
         }
 
         res->ok(json{{"success", true}});

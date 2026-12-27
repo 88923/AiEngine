@@ -4392,11 +4392,13 @@ void llama_perf_sampler_reset(struct llama_sampler * chain) {
 struct llama_sampler_affect {
     int32_t n_vocab = 0;
     std::vector<uint16_t> token_affect; // [n_vocab * LLAMA_AFFECT_N_EMOTIONS] fp16
+    std::vector<llama_token> eog_tokens;
 
     float beta   = 0.0f;
     float temp_k = 0.0f;
     float gain   = 1.0f;
     float clamp  = 0.0f;
+    float len_k  = 0.0f;
     bool  update_from_tokens = true;
 
     struct llama_affect affect = {};
@@ -4429,6 +4431,38 @@ static void llama_sampler_affect_apply(struct llama_sampler * smpl, llama_token_
         if (scale != 1.0f) {
             for (size_t i = 0; i < cur_p->size; ++i) {
                 cur_p->data[i].logit *= scale;
+            }
+            cur_p->sorted = false;
+        }
+    }
+
+    // decode-loop: emotion -> length control (EOS bias) + truncation on a hard spike
+    if (ctx->len_k != 0.0f && !ctx->eog_tokens.empty()) {
+        const auto & emo = ctx->affect.state.emotions;
+        const float stop_drive =
+                0.8f * emo[LLAMA_AFFECT_EMO_BOREDOM] +
+                0.5f * emo[LLAMA_AFFECT_EMO_SADNESS] +
+                0.4f * emo[LLAMA_AFFECT_EMO_ANGER] +
+                0.3f * emo[LLAMA_AFFECT_EMO_ANXIETY] -
+                0.5f * emo[LLAMA_AFFECT_EMO_EXCITEMENT] -
+                0.4f * emo[LLAMA_AFFECT_EMO_CURIOSITY] -
+                0.3f * emo[LLAMA_AFFECT_EMO_JOY] -
+                0.3f * emo[LLAMA_AFFECT_EMO_HOPE] -
+                0.2f * emo[LLAMA_AFFECT_EMO_AFFECTION];
+
+        float len_bias = ctx->len_k * stop_drive;
+        if (llama_affect_charge(&ctx->affect) > 0.85f) {
+            len_bias += 4.0f; // spike: cut the turn short
+        }
+
+        if (len_bias != 0.0f) {
+            for (size_t i = 0; i < cur_p->size; ++i) {
+                for (llama_token t : ctx->eog_tokens) {
+                    if (cur_p->data[i].id == t) {
+                        cur_p->data[i].logit += len_bias;
+                        break;
+                    }
+                }
             }
             cur_p->sorted = false;
         }
@@ -4543,7 +4577,11 @@ struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_param
         ctx->temp_k             = params->temp_k;
         ctx->gain               = params->gain > 0.0f ? params->gain : 1.0f;
         ctx->clamp              = params->clamp;
+        ctx->len_k              = params->len_k;
         ctx->update_from_tokens = params->update_from_tokens;
+        if (params->eog != nullptr && params->n_eog > 0) {
+            ctx->eog_tokens.assign(params->eog, params->eog + params->n_eog);
+        }
 
         llama_affect_init(&ctx->affect, now, params->self_source);
 
@@ -4556,6 +4594,11 @@ struct llama_sampler * llama_sampler_init_affect(const struct llama_affect_param
         }
         for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
             if (params->state.chemicals[c] != 0.0f) {
+                all_zero = false;
+            }
+        }
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            if (params->state.baselines[c] != 0.0f) {
                 all_zero = false;
             }
         }

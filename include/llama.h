@@ -1572,6 +1572,7 @@ extern "C" {
     struct llama_affect_state {
         float emotions [LLAMA_AFFECT_N_EMOTIONS];
         float chemicals[LLAMA_AFFECT_N_CHEMICALS];
+        float baselines[LLAMA_AFFECT_N_CHEMICALS]; // allostasis: traits drift over time
     };
 
     struct llama_affect_params {
@@ -1583,6 +1584,9 @@ extern "C" {
         float clamp;                      // max absolute logit bias applied to a token (<= 0.0 = no clamp)
         bool  update_from_tokens;         // appraise accepted tokens
         int32_t self_source;              // source used for accepted tokens (THOUGHT or OUTPUT)
+        float len_k;                      // emotion -> length control (EOS logit bias strength, 0 = disabled)
+        const llama_token * eog;          // end-of-generation token ids (for len_k), NULL = none
+        int32_t n_eog;
         struct llama_affect_state state;  // initial state (all zeros = default: emotions 0, chemicals at baseline)
     };
 

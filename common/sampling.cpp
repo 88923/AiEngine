@@ -397,6 +397,16 @@ struct common_sampler * common_sampler_init(
                 token_affect = common_load_affect_table(params.affect_table, n_vocab);
             }
 
+            // end-of-generation tokens for the length control
+            std::vector<llama_token> eog_tokens;
+            if (params.affect_len != 0.0f) {
+                for (llama_token i = 0; i < n_vocab; ++i) {
+                    if (llama_vocab_is_eog(vocab, i)) {
+                        eog_tokens.push_back(i);
+                    }
+                }
+            }
+
             llama_affect_params aparams = {};
             aparams.n_vocab            = n_vocab;
             aparams.token_affect       = token_affect.empty() ? nullptr : token_affect.data();
@@ -404,6 +414,9 @@ struct common_sampler * common_sampler_init(
             aparams.temp_k             = params.affect_temp;
             aparams.gain               = params.affect_gain;
             aparams.clamp              = params.affect_clamp;
+            aparams.len_k              = params.affect_len;
+            aparams.eog                = eog_tokens.empty() ? nullptr : eog_tokens.data();
+            aparams.n_eog              = (int32_t) eog_tokens.size();
             aparams.update_from_tokens = params.affect_update;
             aparams.self_source        = LLAMA_AFFECT_SOURCE_OUTPUT;
 
