@@ -1687,6 +1687,23 @@ extern "C" {
     /// Pass params == NULL or alpha == 0.0f to disable it. The token table must outlive the context.
     LLAMA_API void llama_set_affect_attn(struct llama_context * ctx, const struct llama_affect_attn_params * params);
 
+    /// @details Identity attention bias: the attention masks of the context get an extra bias
+    /// `alpha` for the keys at positions [pos, pos + len) - the request's own self-definition
+    /// (the system message), so the model keeps her own sense of self in mind while it generates.
+    /// alpha == 0.0f or len <= 0 disables it.
+    LLAMA_API void llama_set_identity_attn(struct llama_context * ctx, int32_t pos, int32_t len, float alpha);
+
+    /// @details Identity guard: a sampler node that watches the text generated so far and, when
+    /// it ends on a self-defining phrase ("I am an", "as an", "I'm just a", ...), pushes the
+    /// tokens that would complete it as an AI / assistant / language model out of the sample.
+    /// Words in other contexts are untouched. Needs the vocabulary to resolve the words.
+    LLAMA_API struct llama_sampler * llama_sampler_init_identity_guard(const struct llama_vocab * vocab);
+
+    /// @details Stop/start the identity guard from learning the text it sees. Set to false while the
+    /// prompt is replayed through the sampler chain (the prompt is not generated text).
+    /// Returns the previous setting, false if the sampler is not an identity guard.
+    LLAMA_API bool llama_sampler_identity_guard_set_update(struct llama_sampler * smpl, bool update);
+
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 

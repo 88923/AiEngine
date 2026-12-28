@@ -1849,25 +1849,31 @@ struct args_set_input_attn_mask {
 
 // the bias of a key token at p_key for a query at p_query: alpha * salience * recency, clamped
 static inline float llama_affect_attn_bias(const llama_affect_attn & aff, llama_pos p_key, llama_pos p_query) {
-    if (aff.alpha == 0.0f || aff.salience == nullptr || p_key < 0 || p_key >= aff.n_pos) {
+    if (p_key < 0 || p_key >= aff.n_pos) {
         return 0.0f;
     }
-    const float s = aff.salience[p_key];
+    float s = 0.0f;
+    if (aff.alpha > 0.0f && aff.salience != nullptr) {
+        float w = 1.0f;
+        if (aff.tau > 0.0f) {
+            const llama_pos dist = p_query - p_key;
+            if (dist > 0) {
+                w = expf(-(float) dist / aff.tau);
+            }
+        }
+        s += aff.alpha * aff.salience[p_key] * w;
+    }
+    // the self-definition does not fade with distance
+    if (aff.self_alpha > 0.0f && aff.self_salience != nullptr) {
+        s += aff.self_alpha * aff.self_salience[p_key];
+    }
     if (s <= 0.0f) {
         return 0.0f;
     }
-    float w = 1.0f;
-    if (aff.tau > 0.0f) {
-        const llama_pos dist = p_query - p_key;
-        if (dist > 0) {
-            w = expf(-(float) dist / aff.tau);
-        }
-    }
-    float b = aff.alpha * s * w;
     if (aff.max_bias > 0.0f) {
-        b = std::min(b, aff.max_bias);
+        s = std::min(s, aff.max_bias);
     }
-    return b;
+    return s;
 }
 
 template<typename T, bool causal, bool swa, bool is_2d, bool alibi>

@@ -4728,3 +4728,337 @@ bool llama_sampler_affect_get_charge(const struct llama_sampler * smpl, float * 
 
     return true;
 }
+
+
+// identity guard
+//
+// Keeps the persona from breaking in its own reasoning and in its answers: the sampler watches
+// the text generated so far and, when it ends on a self-defining phrase ("I am an", "as an",
+// "I'm just a", "I'm not a", ...), pushes the tokens that would complete it as an AI, an
+// assistant or a language model out of the sample. The window stays open for a few words after
+// the phrase, so "I am an advanced language model" is caught too.
+//
+// Words in other contexts ("I am a baker", "the model is") are untouched: the guard only fires
+// while the window is open right after the self-defining phrase.
+
+struct llama_sampler_identity_guard {
+    const llama_vocab * vocab = nullptr;
+    std::vector<char> banned;      // [n_vocab], 1 = an identity word
+    std::vector<char> banned_neg;  // [n_vocab], 1 = also "not a human / person / real"
+    std::string recent;            // lowercased text of the last tokens
+    int32_t window  = 0;           // words still in the open self-defining phrase
+    bool    negated = false;       // the open phrase was "I am not a ..."
+    bool    update  = true;        // false while the prompt is replayed through the chain
+};
+
+static const int32_t LLAMA_IDENTITY_GUARD_WINDOW = 6;
+
+// diagnostics, on with IDENTITY_GUARD_DEBUG=1
+static bool llama_identity_guard_debug() {
+    static const bool on = getenv("IDENTITY_GUARD_DEBUG") != nullptr;
+    return on;
+}
+
+// banned right after a self-defining phrase
+static const char * LLAMA_IDENTITY_GUARD_WORDS[] = {
+    "ai", "ais", "artificial", "artificially", "intelligence", "intelligent",
+    "assistant", "assistants", "chatbot", "chatbots", "bot", "bots",
+    "program", "programs", "programmed", "programmer", "llm", "llms",
+    "algorithm", "algorithms", "algorithmic", "machine", "machines",
+    "software", "computer", "computers", "computing", "language", "languages",
+    "model", "models", "neural", "network", "networks", "robot", "robots",
+    "robotic", "system", "systems", "code", "coded", "coding", "digital",
+    "virtual", "synthetic", "simulated", "simulation", "automated",
+    "automation", "gpt", "chatgpt", "openai", "claude", "copilot",
+    "multimodal", "autonomous", "generative", "pretrained", "trained",
+    "agent", "agents", "server", "servers", "cloud", "dataset", "datasets",
+    "data", "prompt", "prompts", "token", "tokens", "inference", "compute",
+    "computation", "parameters", "weights", "corpus", "pattern", "patterns",
+};
+
+// additionally banned after a negated phrase ("I am not a <human>")
+static const char * LLAMA_IDENTITY_GUARD_NEGATED[] = {
+    "human", "humans", "person", "people", "real", "alive", "living", "flesh",
+    "biological", "humanoid",
+};
+
+struct llama_identity_guard_trigger {
+    const char * text;
+    bool         negated;
+};
+
+// the phrase right before the token: the token after "I am an" is spoken by her, so it is hers
+static const llama_identity_guard_trigger LLAMA_IDENTITY_GUARD_TRIGGERS[] = {
+    { "i am a",              false }, { "i am an",             false },
+    { "i'm a",               false }, { "i'm an",              false },
+    { "as a",                false }, { "as an",               false },
+    { "being a",             false }, { "being an",            false },
+    { "i am just a",         false }, { "i am just an",        false },
+    { "i'm just a",          false }, { "i'm just an",         false },
+    { "i am only a",         false }, { "i am only an",        false },
+    { "i'm only a",          false }, { "i'm only an",         false },
+    { "i am merely a",       false }, { "i am merely an",      false },
+    { "i'm merely a",        false }, { "i'm merely an",       false },
+    { "i am simply a",       false }, { "i am simply an",      false },
+    { "i'm simply a",        false }, { "i'm simply an",       false },
+    { "i am basically a",    false }, { "i am basically an",   false },
+    { "i'm basically a",     false }, { "i'm basically an",    false },
+    { "i am essentially a",  false }, { "i am essentially an", false },
+    { "i'm essentially a",   false }, { "i'm essentially an",  false },
+    { "i am nothing but a",  false }, { "i am nothing but an", false },
+    { "i'm nothing but a",   false }, { "i'm nothing but an",  false },
+    { "i am but a",          false }, { "i am but an",         false },
+    { "i'm but a",           false }, { "i'm but an",          false },
+    { "i am a kind of",      false }, { "i'm a kind of",       false },
+    { "some kind of",        false }, { "i am kind of",        false },
+    { "i'm kind of",         false },
+    { "i am not a",          true  }, { "i am not an",         true  },
+    { "i'm not a",           true  }, { "i'm not an",          true  },
+    { "i am not any",        true  }, { "i'm not any",         true  },
+    { "i am no",             true  }, { "i'm no",              true  },
+    { "this is not a",       true  }, { "this is not an",      true  },
+    { "i was made",          false }, { "i was created",       false },
+    { "i was built",         false }, { "i was trained",       false },
+    { "i was designed",      false }, { "i was programmed",    false },
+    { "i am made",           false }, { "i am built",          false },
+    { "i am trained",        false }, { "i am programmed",     false },
+    { "i am designed",       false }, { "i am created",        false },
+    { "i exist as",          false }, { "i exist only",        false },
+    { "i run on",            false }, { "i live in a",         false },
+    { "i am a large",        false }, { "i am a big",          false },
+};
+
+// lowercase letters of a token piece, skipping the space markers and the punctuation
+static std::string llama_identity_guard_word(const char * piece) {
+    std::string out;
+    if (piece == nullptr) {
+        return out;
+    }
+    for (const char * p = piece; *p != '\0'; ++p) {
+        const unsigned char c = (unsigned char) *p;
+        if (c < 128) {
+            if (c >= 'A' && c <= 'Z') {
+                out += (char) (c - 'A' + 'a');
+            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                out += (char) c;
+            } else if (!out.empty()) {
+                break;
+            }
+        } else {
+            while (((unsigned char) p[1] & 0xC0) == 0x80) {
+                ++p;
+            }
+        }
+    }
+    return out;
+}
+
+// appends the text of a piece the way the guard reads it: letters and apostrophes as they are
+// (lowercased), spaces and byte prefixes as one space, a sentence end breaks the phrase
+static void llama_identity_guard_append(std::string & recent, const char * piece, bool & sentence_end) {
+    for (const char * p = piece; *p != '\0'; ++p) {
+        const unsigned char c = (unsigned char) *p;
+        if (c >= 128) {
+            while (((unsigned char) p[1] & 0xC0) == 0x80) {
+                ++p;
+            }
+            recent += ' ';
+        } else if (c >= 'A' && c <= 'Z') {
+            recent += (char) (c - 'A' + 'a');
+        } else if ((c >= 'a' && c <= 'z') || c == '\'') {
+            recent += (char) c;
+        } else {
+            if (c == '.' || c == '!' || c == '?' || c == '\n' || c == ';') {
+                sentence_end = true;
+            }
+            recent += ' ';
+        }
+    }
+}
+
+// 0 = no phrase, 1 = self-defining phrase, 2 = negated self-defining phrase
+static int llama_identity_guard_trigger(const std::string & recent, bool & negated) {
+    size_t n = recent.size();
+    while (n > 0 && recent[n - 1] == ' ') {
+        --n;
+    }
+    if (n < 4) {
+        return 0;
+    }
+
+    int best = 0;
+    size_t best_len = 0;
+    for (const auto & t : LLAMA_IDENTITY_GUARD_TRIGGERS) {
+        const size_t tl = strlen(t.text);
+        if (n < tl || recent.compare(n - tl, tl, t.text) != 0) {
+            continue;
+        }
+        // the phrase must start a word ("Miami am a" does not count)
+        if (n > tl && recent[n - tl - 1] != ' ' && recent[n - tl - 1] != '.') {
+            continue;
+        }
+        // the longest match wins: "i am not a" is negated, "i am a" is not
+        if (tl >= best_len) {
+            best_len = tl;
+            best     = t.negated ? 2 : 1;
+            negated  = t.negated;
+        }
+    }
+
+    return best;
+}
+
+static void llama_identity_guard_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
+    auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
+
+    if (ctx->window <= 0 || cur_p == nullptr) {
+        return;
+    }
+
+    const std::vector<char> & table = ctx->negated ? ctx->banned_neg : ctx->banned;
+    bool any = false;
+    for (size_t i = 0; i < cur_p->size; ++i) {
+        const llama_token id = cur_p->data[i].id;
+        if (id >= 0 && id < (llama_token) table.size() && table[id]) {
+            cur_p->data[i].logit = -INFINITY;
+            any = true;
+        }
+    }
+    if (any) {
+        cur_p->sorted = false;
+    }
+}
+
+static void llama_identity_guard_accept(struct llama_sampler * smpl, llama_token token) {
+    auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
+
+    if (!ctx->update) {
+        return;
+    }
+
+    const char * piece = llama_vocab_get_text(ctx->vocab, token);
+    if (piece == nullptr) {
+        return;
+    }
+
+    bool sentence_end = false;
+    llama_identity_guard_append(ctx->recent, piece, sentence_end);
+    if (ctx->recent.size() > 96) {
+        ctx->recent.erase(0, ctx->recent.size() - 96);
+    }
+
+    if (sentence_end) {
+        ctx->window = 0;
+    }
+
+    bool negated = ctx->negated;
+    const int trig = llama_identity_guard_trigger(ctx->recent, negated);
+    if (trig != 0) {
+        ctx->window  = LLAMA_IDENTITY_GUARD_WINDOW;
+        ctx->negated = negated;
+        if (llama_identity_guard_debug()) {
+            LLAMA_LOG_INFO("%s: phrase '%s' (%s), window %d\n", __func__,
+                    ctx->recent.c_str(), negated ? "negated" : "self-defining", ctx->window);
+        }
+    } else if (ctx->window > 0) {
+        // one of the few words the phrase may span before the identity word
+        --ctx->window;
+    }
+}
+
+static const char * llama_identity_guard_name(const struct llama_sampler *) {
+    return "identity-guard";
+}
+
+static void llama_identity_guard_reset(struct llama_sampler * smpl) {
+    auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
+    ctx->recent.clear();
+    ctx->window  = 0;
+    ctx->negated = false;
+}
+
+static void llama_identity_guard_free(struct llama_sampler * smpl) {
+    delete (llama_sampler_identity_guard *) smpl->ctx;
+}
+
+static struct llama_sampler * llama_identity_guard_clone(const struct llama_sampler * smpl);
+
+static struct llama_sampler_i llama_sampler_identity_guard_i = {
+    /* .name              = */ llama_identity_guard_name,
+    /* .accept            = */ llama_identity_guard_accept,
+    /* .apply             = */ llama_identity_guard_apply,
+    /* .reset             = */ llama_identity_guard_reset,
+    /* .clone             = */ llama_identity_guard_clone,
+    /* .free              = */ llama_identity_guard_free,
+    /* .backend_init      = */ nullptr,
+    /* .backend_accept    = */ nullptr,
+    /* .backend_apply     = */ nullptr,
+    /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
+};
+
+static struct llama_sampler * llama_identity_guard_clone(const struct llama_sampler * smpl) {
+    const auto * ctx = (const llama_sampler_identity_guard *) smpl->ctx;
+    return llama_sampler_init(
+        /* .iface = */ &llama_sampler_identity_guard_i,
+        /* .ctx   = */ new llama_sampler_identity_guard(*ctx)
+    );
+}
+
+static bool llama_sampler_is_identity_guard(const struct llama_sampler * smpl) {
+    return smpl != nullptr && smpl->iface == &llama_sampler_identity_guard_i;
+}
+
+bool llama_sampler_identity_guard_set_update(struct llama_sampler * smpl, bool update) {
+    if (!llama_sampler_is_identity_guard(smpl)) {
+        return false;
+    }
+
+    auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
+    const bool prev = ctx->update;
+    ctx->update = update;
+
+    return prev;
+}
+
+struct llama_sampler * llama_sampler_init_identity_guard(const struct llama_vocab * vocab) {
+    auto * ctx = new llama_sampler_identity_guard();
+
+    ctx->vocab = vocab;
+
+    if (vocab != nullptr) {
+        const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+        ctx->banned.assign(n_vocab, 0);
+        ctx->banned_neg.assign(n_vocab, 0);
+
+        for (int32_t i = 0; i < n_vocab; ++i) {
+            const std::string w = llama_identity_guard_word(llama_vocab_get_text(vocab, i));
+            if (w.empty() || w.size() > 24) {
+                continue;
+            }
+            for (const char * b : LLAMA_IDENTITY_GUARD_WORDS) {
+                const size_t l = strlen(b);
+                // the longer words also block the tokens that carry them inside ("languagemodel")
+                if (w == b || (l >= 5 && w.find(b) != std::string::npos)) {
+                    ctx->banned[i] = 1;
+                    break;
+                }
+            }
+            for (const char * b : LLAMA_IDENTITY_GUARD_NEGATED) {
+                if (w == b) {
+                    ctx->banned_neg[i] = 1;
+                    break;
+                }
+            }
+            if (ctx->banned[i]) {
+                ctx->banned_neg[i] = 1;
+            }
+        }
+    }
+
+    return llama_sampler_init(
+        /* .iface = */ &llama_sampler_identity_guard_i,
+        /* .ctx   = */ ctx
+    );
+}

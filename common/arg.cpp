@@ -2222,6 +2222,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--identity-guard"},
+        "identity guard: block the completions \"I am an AI / assistant / language model\" when the model starts a self-defining phrase (works in the reasoning too)",
+        [](common_params & params) {
+            params.sampling.identity_guard = true;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--identity-attn"}, "N",
+        "identity attention bias: extra attention weight for the request's self-definition (the system message), 0.0 = disabled",
+        [](common_params & params, const std::string & value) {
+            params.sampling.identity_attn = std::stof(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--affect-table"}, "PATH",
         "engine-level affect: path to the token affect table (float16 [n_vocab * 21])",
         [](common_params & params, const std::string & value) {

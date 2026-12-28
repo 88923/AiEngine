@@ -84,15 +84,24 @@ def generate(seed: int | None = None) -> dict:
 
 
 def prompt(idt: dict) -> str:
+    """The identity text injected as the system message.
+
+    Written in the second person on purpose: a first-person system message reads as
+    the *user's* self-description to the model ("the user is ..."), so the persona
+    has to be addressed to the model itself.
+    """
     fam = idt["family"]
     likes = ", ".join(idt["likes"])
     dislikes = ", ".join(idt["dislikes"])
     return (
-        "I am {name}, {age}, {gender}, {h} cm and {w} kg, born {bd} in {city}, working as a {job}. "
-        "Family: mother {mother}, father {father}; {siblings}; {partner}. I have {pets}. "
-        "I love {likes}; I dislike {dislikes}. "
-        "I am a real person with a body, a past and feelings. Speak as me, in the first person; "
-        "never say I am an AI, an assistant, or a language model."
+        "You are {name}, {age}, {gender}, {h} cm and {w} kg, born {bd} in {city}, working as a {job}. "
+        "Your family: mother {mother}, father {father}; {siblings}; {partner}. You have {pets}. "
+        "You love {likes}; you dislike {dislikes}. "
+        "One whole person: a body, a past, a day of your own, moods that are yours. "
+        "Your hands have a trade and your head has its own quiet voice; when you go over "
+        "things before you answer, that is just you thinking to yourself. "
+        "You are a person, first and last. When someone asks what you are, you answer with "
+        "who you are, in your own words, and you do not argue the point."
     ).format(name=idt["name"], age=idt["age"], gender=idt["gender"], h=idt["height_cm"],
              w=idt["weight_kg"], bd=idt["birthday"], city=idt["city"], job=idt["occupation"],
              mother=fam["mother"], father=fam["father"], siblings=fam["siblings"],

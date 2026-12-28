@@ -57,7 +57,8 @@ Every profile in `models.yaml` points at an uncensored (abliterated) build:
 
 Useful flags: `--no-gpu` (CPU), `--no-download`, `--no-build`, `--setup-only`,
 `--beta`, `--temp-k`, `--length`, `--state-file`, `--attn`, `--attn-tau`,
-`--prime`, `--probe`, `--dirs`, `--think-budget` (max thinking tokens, default
+`--prime`, `--probe`, `--dirs`, `--identity-attn`, `--no-identity-guard`,
+`--think-budget` (max thinking tokens, default
 512 - on a CPU-only machine a reply with 1000+ thinking tokens takes 5+ minutes
 at ~3.3 tok/s).
 
@@ -197,7 +198,12 @@ family, pets, likes, dislikes, temperament traits). Regenerate with
 
 - The GUI (`GuiStart.py`) sends it as a compact system message (a few dozen
   tokens, cached by llama-server across turns), so the model speaks as that
-  person in the first person and never as an AI.
+  person and never as an AI. The text is written in the **second person**
+  ("You are Sofia Sandoval ..."): a first-person system message is read by the
+  model as the *user's* self-description ("the user is Sofia Sandoval"), which
+  left the persona unapplied whenever someone asked her what she is.
+- The message ends with the stance for that question: she is a person, first
+  and last, and answers with who she is instead of arguing the point.
 - Temperament traits seed the chemical baselines of the affect engine (written
   into `data/affect_state.json` when the state file is new), so the person's
   cheerfulness / anxiety / warmth matches the emotions.
@@ -254,6 +260,37 @@ message of the chat request, before the chat template renders it
 already in the mood; it is a template-rendered message, never shown in the chat
 transcript. (Prepending raw tokens before the template made the model read the
 line as the user's words - that is why it goes into the system message.)
+
+### 6.4 Identity guard and self-attention bias
+
+Two engine-level guards so the persona never breaks into "I am an AI / an
+assistant / a language model", including inside the thinking:
+
+- `--identity-guard` adds a sampler node (`llama_sampler_init_identity_guard`,
+  `llama-sampler.cpp`). It watches the text generated so far; when it ends on a
+  self-defining phrase (`I am a/an`, `I'm a/an`, `as a/an`, `being a/an`,
+  `I'm just a`, `I am nothing but a`, `I was trained`, `I exist as`, ...) the
+  tokens that would complete it as an AI / assistant / model / program / code /
+  data / ... are set to `-INFINITY` for the next few words (window of 6, so
+  `I am an advanced language model` is caught too). After a negated phrase
+  (`I am not a ...`) the words `human`, `person`, `real`, `alive` are blocked as
+  well. Words in any other context (`I am a baker`, `the model is`) are
+  untouched. The guard also sees the prompt replay, so it is muted for
+  non-generated tokens (`llama_sampler_identity_guard_set_update`).
+  `IDENTITY_GUARD_DEBUG=1` logs every phrase it catches.
+- `--identity-attn ALPHA` (GuiStart default 1.0) reuses the attention-bias path
+  of 6.2 for the request's own self-definition: the keys of the system message
+  (`[pos, pos + len)` from `message_spans`, found in `launch_slot_with_task`)
+  get `+ALPHA` in the KQ mask for the whole request. Unlike the emotion
+  salience it does not decay with distance, so the self-definition keeps its
+  weight in a long conversation. `IDENTITY_DEBUG=1` logs the span it applied.
+
+What the guard cannot do: it only blocks wording, it does not change what the
+model believes. With a first-person identity prompt the model happily routed
+around it ("an advanced large multimodal model", "an anthropomorphic bird" -
+it grabbed the budgies from her pets) because it did not consider the persona
+its own. The persona has to come from the identity message (see "Human
+identity"); the guard then acts as the net for the remaining slips.
 
 ### Dropped: forward-pass steering
 

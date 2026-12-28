@@ -49,6 +49,8 @@ def main() -> int:
     ap.add_argument("--attn-tau", type=float, default=0.0, help="recency decay of the attention bias in tokens (0 = flat)")
     ap.add_argument("--prime", type=int, default=48, help="KV priming prefix token budget (0 = off)")
     ap.add_argument("--prime-dir", default="data/priming", help="directory with per-emotion priming texts")
+    ap.add_argument("--identity-attn", type=float, default=1.0, help="identity (self) attention bias strength: keeps her self-definition in mind (0 = off)")
+    ap.add_argument("--no-identity-guard", action="store_true", help="disable the identity guard sampler (blocks the \"I am an AI / assistant / language model\" completions)")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-start-server", action="store_true", help="connect to an already running llama-server")
     ap.add_argument("--no-build", action="store_true", help="never build llama-server")
@@ -121,6 +123,10 @@ def main() -> int:
                     cmd += ["--affect-attn-tau", str(args.attn_tau)]
             if args.prime > 0 and args.prime_dir and (ROOT / args.prime_dir).is_dir():
                 cmd += ["--affect-prime", str(args.prime), "--affect-prime-dir", str(ROOT / args.prime_dir)]
+        if not args.no_identity_guard:
+            cmd += ["--identity-guard"]
+        if args.identity_attn > 0.0:
+            cmd += ["--identity-attn", str(args.identity_attn)]
         print("starting:", " ".join(cmd))
         proc = subprocess.Popen(cmd)
         wait_health(server_url, proc)

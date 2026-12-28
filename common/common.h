@@ -286,6 +286,8 @@ struct common_params_sampling {
     int32_t affect_prime_budget      = 0;      // token budget of the KV priming prefix (0 = disabled)
     float   affect_prime_threshold   = 0.25f;  // minimum emotion value to prime
     int32_t affect_prime_top         = 2;      // how many emotions to prime with
+    bool    identity_guard           = false;  // identity guard sampler: block the self-defining "I am an AI" completions
+    float   identity_attn            = 0.0f;   // identity (self) attention bias strength (0.0 = disabled)
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

@@ -233,7 +233,7 @@ llama_context::llama_context(
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.pooling_type      = params.pooling_type;
 
-    // affect -> attention bias (phase 6.2): the KQ mask fill reads this struct
+    // affect / identity -> attention bias: the KQ mask fill reads this struct
     cparams.affect_attn = &affect_attn;
 
     cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
@@ -1914,18 +1914,18 @@ void llama_context::set_embeddings_layer_inp_dev(bool value) {
 }
 
 void llama_context::set_affect_attn(const llama_affect_attn_params * params) {
-    affect_attn.alpha = 0.0f;
-
-    if (params == nullptr || params->alpha <= 0.0f || params->emotions == nullptr ||
-            params->token_affect == nullptr || params->n_vocab <= 0) {
-        affect_attn.salience = affect_attn_salience.empty() ? nullptr : affect_attn_salience.data();
-        affect_attn.n_pos    = (int32_t) affect_attn_salience.size();
-        return;
-    }
-
     const int32_t n_pos = (int32_t) cparams.n_ctx + 1;
     if ((int32_t) affect_attn_salience.size() != n_pos) {
         affect_attn_salience.assign(n_pos, 0.0f);
+    }
+
+    affect_attn.salience = affect_attn_salience.data();
+    affect_attn.n_pos    = n_pos;
+    affect_attn.alpha    = 0.0f;
+
+    if (params == nullptr || params->alpha <= 0.0f || params->emotions == nullptr ||
+            params->token_affect == nullptr || params->n_vocab <= 0) {
+        return;
     }
 
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
@@ -1935,11 +1935,36 @@ void llama_context::set_affect_attn(const llama_affect_attn_params * params) {
     affect_attn_table   = params->token_affect;
     affect_attn_n_vocab = params->n_vocab;
 
-    affect_attn.salience = affect_attn_salience.data();
-    affect_attn.n_pos    = n_pos;
-    affect_attn.alpha    = params->alpha;
     affect_attn.tau      = params->tau;
     affect_attn.max_bias = params->max_bias;
+    affect_attn.alpha    = params->alpha;
+}
+
+// identity (self) attention: the keys at [pos, pos + len) get +alpha (the request's own
+// self-definition - the system message), so the model keeps her sense of self in mind
+void llama_context::set_identity_attn(int32_t pos, int32_t len, float alpha) {
+    const int32_t n_pos = (int32_t) cparams.n_ctx + 1;
+    if ((int32_t) affect_attn_salience.size() != n_pos) {
+        affect_attn_salience.assign(n_pos, 0.0f);
+    }
+    if ((int32_t) identity_attn_salience.size() != n_pos) {
+        identity_attn_salience.assign(n_pos, 0.0f);
+    }
+
+    affect_attn.salience    = affect_attn_salience.data();
+    affect_attn.n_pos       = n_pos;
+    affect_attn.self_salience = identity_attn_salience.data();
+    affect_attn.self_alpha  = (alpha > 0.0f && len > 0 && pos >= 0) ? alpha : 0.0f;
+
+    std::fill(identity_attn_salience.begin(), identity_attn_salience.end(), 0.0f);
+
+    if (affect_attn.self_alpha <= 0.0f) {
+        return;
+    }
+
+    for (int32_t p = pos; p < pos + len && p < n_pos; ++p) {
+        identity_attn_salience[p] = 1.0f;
+    }
 }
 
 // fill the salience of the tokens of this ubatch: salience = dot(emotions, stimulus row), 0..1
@@ -5428,6 +5453,10 @@ void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
 
 void llama_set_affect_attn(struct llama_context * ctx, const struct llama_affect_attn_params * params) {
     ctx->set_affect_attn(params);
+}
+
+void llama_set_identity_attn(struct llama_context * ctx, int32_t pos, int32_t len, float alpha) {
+    ctx->set_identity_attn(pos, len, alpha);
 }
 
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {

@@ -2913,6 +2913,24 @@ private:
             }
         }
 
+        // identity (self) attention: the request's self-definition is the first system message
+        {
+            int32_t self_pos = -1;
+            int32_t self_len = 0;
+            for (const auto & span : task.params.message_spans.spans) {
+                if (span.role == COMMON_CHAT_ROLE_SYSTEM && span.len > 0) {
+                    self_pos = (int32_t) span.pos;
+                    self_len = (int32_t) span.len;
+                    break;
+                }
+            }
+            llama_set_identity_attn(ctx_tgt, self_pos, self_len, params_base.sampling.identity_attn);
+            if (getenv("IDENTITY_DEBUG") != nullptr) {
+                SRV_INF("identity: self span pos = %d, len = %d, alpha = %.2f\n",
+                        self_pos, self_len, (double) params_base.sampling.identity_attn);
+            }
+        }
+
         // the per-request limit takes priority over the global one
         slot.n_predict_max = task.params.n_predict != -1 ? task.params.n_predict : params_base.n_predict;
 

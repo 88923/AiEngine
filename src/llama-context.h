@@ -132,6 +132,9 @@ struct llama_context {
     // affect -> attention bias (phase 6.2)
     void set_affect_attn(const struct llama_affect_attn_params * params);
 
+    // identity (self) attention bias
+    void set_identity_attn(int32_t pos, int32_t len, float alpha);
+
     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
     bool supports_embd_row() const;
 
@@ -402,6 +405,7 @@ private:
     // the current emotions, kept per position.
     llama_affect_attn    affect_attn;
     std::vector<float>   affect_attn_salience;
+    std::vector<float>   identity_attn_salience;
     float                affect_attn_emotions[LLAMA_AFFECT_N_EMOTIONS] = {};
     const uint16_t     * affect_attn_table = nullptr;
     int32_t              affect_attn_n_vocab = 0;

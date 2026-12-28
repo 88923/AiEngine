@@ -15,6 +15,10 @@ struct llama_affect_attn {
     float         alpha    = 0.0f;    // bias strength (0 = off)
     float         tau      = 0.0f;    // recency decay in tokens (<= 0 = flat)
     float         max_bias = 1.5f;    // clamp (<= 0 = no clamp)
+
+    // identity (self) attention: the request's own self-definition, see llama_set_identity_attn()
+    const float * self_salience = nullptr; // [n_pos] 1.0 for the identity tokens
+    float         self_alpha    = 0.0f;    // bias strength for them (0 = off)
 };
 
 struct llama_cparams {

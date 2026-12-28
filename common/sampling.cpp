@@ -434,6 +434,12 @@ struct common_sampler * common_sampler_init(
             samplers.push_back(make_affect_sampler());
         }
 
+        // identity guard: block the self-defining "I am an AI / assistant / language model" completions
+        if (params.identity_guard) {
+            samplers.push_back(llama_sampler_init_identity_guard(vocab));
+            LOG_INF("%s: identity guard enabled\n", __func__);
+        }
+
         for (const auto & cnstr : params.samplers) {
             switch (cnstr) {
                 case COMMON_SAMPLER_TYPE_DRY:
@@ -617,9 +623,11 @@ void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, boo
     // the affect sampler learns from the generated tokens only: the prompt is replayed through
     // the chain (to rebuild the penalties state) and must not be appraised as own text
     const bool affect_was = is_generated ? false : common_sampler_affect_set_update(gsmpl, false);
+    const bool guard_was  = is_generated ? true  : common_sampler_identity_guard_set_update(gsmpl, false);
     llama_sampler_accept(gsmpl->chain, token);
     if (!is_generated) {
         common_sampler_affect_set_update(gsmpl, affect_was);
+        common_sampler_identity_guard_set_update(gsmpl, guard_was);
     }
 
     gsmpl->prev.push_back(token);
@@ -1282,6 +1290,28 @@ void common_sampling_add_grammar_triggers(common_params_sampling & sampling, con
 }
 
 // affect helpers: find the affect node in the sampler chain
+
+static llama_sampler * common_sampler_find_identity_guard(struct common_sampler * gsmpl) {
+    if (!gsmpl || gsmpl->chain == nullptr) {
+        return nullptr;
+    }
+
+    const int n = llama_sampler_chain_n(gsmpl->chain);
+    for (int i = 0; i < n; ++i) {
+        llama_sampler * node = llama_sampler_chain_get(gsmpl->chain, i);
+        const char * name = llama_sampler_name(node);
+        if (name != nullptr && strcmp(name, "identity-guard") == 0) {
+            return node;
+        }
+    }
+
+    return nullptr;
+}
+
+bool common_sampler_identity_guard_set_update(struct common_sampler * gsmpl, bool update) {
+    llama_sampler * node = common_sampler_find_identity_guard(gsmpl);
+    return llama_sampler_identity_guard_set_update(node, update);
+}
 
 static llama_sampler * common_sampler_find_affect(struct common_sampler * gsmpl) {
     if (!gsmpl || gsmpl->chain == nullptr) {
