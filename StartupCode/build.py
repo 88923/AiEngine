@@ -151,33 +151,36 @@ def ensure_server(args) -> Path:
            "-DCMAKE_BUILD_TYPE=Release",
            "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
            "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
+    targets = [str(cmake), "--build", str(build_dir), "--target", "llama-server", "llama-cvector-generator"]
 
     if configured:
         # incremental: ninja re-runs cmake itself when a CMakeLists changed
         print("[build] incremental build ...")
-        cmdline = '"%s" --build "%s" --target llama-server llama-cvector-generator' % (cmake, build_dir)
     else:
         print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
-        cmdline = '"%s" && "%s" --build "%s" --target llama-server llama-cvector-generator' % (
-            subprocess.list2cmdline(cfg), cmake, build_dir)
 
     if os.name == "nt":
         vcv = find_vcvars()
         if vcv is None:
             raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
-        if not configured and find_ninja() is not None:
-            cfg += ["-G", "Ninja"]
-            cmdline = '"%s" && "%s" --build "%s" --target llama-server llama-cvector-generator' % (
-                subprocess.list2cmdline(cfg), cmake, build_dir)
-        r = subprocess.run(["cmd", "/c", 'call "%s" >nul && %s' % (vcv, cmdline)])
+        # one .bat, so the quoting of the paths through cmd.exe stays sane
+        steps = ["@echo off", 'call "%s" >nul' % vcv]
+        if not configured:
+            if find_ninja() is not None:
+                cfg += ["-G", "Ninja"]
+            steps.append(subprocess.list2cmdline(cfg))
+        steps.append(subprocess.list2cmdline(targets))
+        bat = build_dir / "_affine_build.bat"
+        bat.write_text("\r\n".join(steps) + "\r\n", encoding="utf-8")
+        r = subprocess.run([str(bat)])
     else:
         if not configured:
             if shutil.which("ninja"):
                 cfg += ["-G", "Ninja"]
             r = subprocess.run(cfg)
-            cmdline = None
-        if cmdline is not None:
-            r = subprocess.run([str(cmake), "--build", str(build_dir), "--target", "llama-server", "llama-cvector-generator"])
+            if r.returncode != 0:
+                raise SystemExit("cmake configure failed")
+        r = subprocess.run(targets)
     if r.returncode != 0:
         raise SystemExit("build of llama-server failed")
     srv = find_server()

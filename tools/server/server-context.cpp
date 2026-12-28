@@ -7542,6 +7542,20 @@ void server_routes::init_routes() {
             }
 
             {
+                int32_t ids[4];
+                const int32_t n_int = llama_affect_classify_intent(text.c_str(), ids, 4);
+                std::string names;
+                for (int32_t i = 0; i < n_int && i < 4; ++i) {
+                    if (i > 0) {
+                        names += ",";
+                    }
+                    names += llama_affect_intent_name(ids[i]);
+                }
+                std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
+                ctx_server.affect_last_intent = names;
+            }
+
+            {
                 std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
                 ctx_server.affect_state = st;
                 ctx_server.affect_has_state = true;
