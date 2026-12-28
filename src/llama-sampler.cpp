@@ -4523,8 +4523,12 @@ static void llama_sampler_affect_accept(struct llama_sampler * smpl, llama_token
 static void llama_sampler_affect_reset(struct llama_sampler * smpl) {
     auto * ctx = (llama_sampler_affect *) smpl->ctx;
 
-    llama_affect_reset(&ctx->affect);
-    ctx->affect.t_last_us = llama_sampler_affect_now_us();
+    // the state is owned by the caller (the server persists it and sets it with
+    // llama_sampler_affect_set_state before the request): resetting the sampler chain must not
+    // wipe it, only the clocks are refreshed
+    const int64_t now = llama_sampler_affect_now_us();
+    ctx->affect.t_last_us = now;
+    ctx->affect.t_obs_us  = now;
 }
 
 static void llama_sampler_affect_free(struct llama_sampler * smpl) {
@@ -4678,6 +4682,18 @@ bool llama_sampler_affect_set_source(struct llama_sampler * smpl, int32_t source
     ((llama_sampler_affect *) smpl->ctx)->affect.self_source = source;
 
     return true;
+}
+
+bool llama_sampler_affect_set_update(struct llama_sampler * smpl, bool update) {
+    if (!llama_sampler_is_affect(smpl)) {
+        return false;
+    }
+
+    auto * ctx = (llama_sampler_affect *) smpl->ctx;
+    const bool prev = ctx->update_from_tokens;
+    ctx->update_from_tokens = update;
+
+    return prev;
 }
 
 bool llama_sampler_affect_get_state(const struct llama_sampler * smpl, struct llama_affect_state * state) {

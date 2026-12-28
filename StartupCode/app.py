@@ -43,7 +43,8 @@ def main() -> int:
     ap.add_argument("--state-file", default="data/affect_state.json", help="persist affect state here between runs ('' = off)")
     ap.add_argument("--table", help="affect table .bin (default: next to the model)")
     ap.add_argument("--dirs", default="directions", help="directory with per-emotion direction vectors ('' = off)")
-    ap.add_argument("--probe", type=float, default=3.0, help="hidden-state probe readout strength (0 = off, builds the direction vectors on demand)")
+    ap.add_argument("--probe", type=float, default=8.0, help="hidden-state probe readout strength (0 = off, builds the direction vectors on demand)")
+    ap.add_argument("--think-budget", type=int, default=512, help="max tokens the model may spend thinking before it answers (-1 = unlimited, 0 = no thinking)")
     ap.add_argument("--attn", type=float, default=0.5, help="emotion -> attention salience bias strength (0 = off)")
     ap.add_argument("--attn-tau", type=float, default=0.0, help="recency decay of the attention bias in tokens (0 = flat)")
     ap.add_argument("--prime", type=int, default=48, help="KV priming prefix token budget (0 = off)")
@@ -100,6 +101,8 @@ def main() -> int:
                "--port", str(args.server_port),
                "--ctx-size", str(args.ctx_size),
                "-ngl", str(ngl)]
+        if args.think_budget >= 0:
+            cmd += ["--reasoning-budget", str(args.think_budget)]
         if args.beta != 0.0:
             cmd += ["--affect-beta", str(args.beta), "--affect-temp", str(args.temp_k),
                     "--affect-gain", str(args.gain), "--affect-clamp", str(args.clamp)]

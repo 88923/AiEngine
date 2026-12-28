@@ -1628,6 +1628,11 @@ extern "C" {
     /// @details Set the source used to appraise the tokens accepted by the sampler (THOUGHT / OUTPUT).
     LLAMA_API bool llama_sampler_affect_set_source(struct llama_sampler * smpl, int32_t source);
 
+    /// @details Enable/disable learning from the accepted tokens (the prompt is replayed through
+    /// the sampler chain to rebuild the penalties state - it must not be appraised as own text).
+    /// Returns the previous setting, false if the sampler is not an affect sampler.
+    LLAMA_API bool llama_sampler_affect_set_update(struct llama_sampler * smpl, bool update);
+
     /// @details Read the current affect state of a sampler created by llama_sampler_init_affect().
     /// Returns false if the sampler is not an affect sampler.
     LLAMA_API bool llama_sampler_affect_get_state(const struct llama_sampler * smpl, struct llama_affect_state * state);

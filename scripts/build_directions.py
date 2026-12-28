@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # Copyright (c) 2026 88923. All rights reserved.
 # Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Generate per-emotion direction vectors for the AiEngine affect probe.
@@ -119,7 +119,7 @@ def main() -> int:
     ap.add_argument("--generator", help="path to llama-cvector-generator")
     ap.add_argument("--emotions", help="comma separated subset (default: all 21)")
     ap.add_argument("--pairs", type=int, default=6, help="max contrastive pairs per emotion (default 6)")
-    ap.add_argument("--method", choices=["pca", "mean"], default="pca")
+    ap.add_argument("--method", choices=["pca", "mean"], default="mean")
     ap.add_argument("--ngl", type=int, default=0, help="GPU layers for the generator (-ngl)")
     ap.add_argument("--layer-start", type=int, default=1)
     ap.add_argument("--layer-end", type=int, default=0, help="last layer (0 = all)")
@@ -187,4 +187,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 

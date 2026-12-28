@@ -1323,18 +1323,20 @@ public:
         }
     }
 
-    // Phase 6.3: per-emotion priming exemplar tokens (hidden KV prefix, no visible message text)
-    std::vector<llama_tokens> affect_prime; // per emotion
+    // Phase 6.3: per-emotion priming exemplars. The exemplar of the strongest emotions is added
+    // to the system message of the request, so the model starts the turn already in the mood
+    // (rendered by the chat template like any other message, not a visible chat turn).
+    std::vector<std::string> affect_prime_text; // per emotion
 
     void affect_prime_load() {
-        affect_prime.clear();
-        if (params_base.sampling.affect_prime_budget <= 0 || vocab == nullptr) {
+        affect_prime_text.clear();
+        if (params_base.sampling.affect_prime_budget <= 0) {
             return;
         }
         const std::string dir = params_base.sampling.affect_prime_dir.empty()
             ? std::string("data/priming")
             : params_base.sampling.affect_prime_dir;
-        affect_prime.assign(LLAMA_AFFECT_N_EMOTIONS, {});
+        affect_prime_text.assign(LLAMA_AFFECT_N_EMOTIONS, "");
         int n = 0;
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
             const std::string fname = dir + "/" + llama_affect_emotion_name(e) + ".txt";
@@ -1349,47 +1351,99 @@ public:
             if (text.empty()) {
                 continue;
             }
-            affect_prime[e] = common_tokenize(vocab, text, false, false);
-            if (!affect_prime[e].empty()) {
-                ++n;
-            }
+            affect_prime_text[e] = text;
+            ++n;
         }
         if (n == 0) {
             SRV_WRN("affect: --affect-prime is set but no priming texts were found in %s\n", dir.c_str());
-            affect_prime.clear();
+            affect_prime_text.clear();
             return;
         }
         SRV_INF("affect: loaded priming exemplars for %d emotions from %s (budget %d tokens)\n",
                 n, dir.c_str(), params_base.sampling.affect_prime_budget);
     }
 
-    // the priming prefix for the current mood: the strongest emotions above the threshold, in budget
-    llama_tokens affect_prime_for_state(const llama_affect_state & st) const {
-        llama_tokens out;
-        const int32_t budget = params_base.sampling.affect_prime_budget;
-        if (budget <= 0 || affect_prime.empty()) {
-            return out;
+    // the priming text for the current mood: the strongest emotions above the threshold
+    std::string affect_prime_pick(const llama_affect_state & st) const {
+        if (params_base.sampling.affect_prime_budget <= 0 || affect_prime_text.empty()) {
+            return "";
         }
         std::vector<std::pair<float, int>> top;
         for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
-            if (affect_prime[e].empty()) {
+            if (affect_prime_text[e].empty()) {
                 continue;
             }
             if (st.emotions[e] >= params_base.sampling.affect_prime_threshold) {
                 top.emplace_back(st.emotions[e], e);
             }
         }
-        std::sort(top.begin(), top.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+        std::sort(top.begin(), top.end(), [](const auto & x, const auto & y) { return x.first > y.first; });
         const int32_t n_top = std::min<int32_t>((int32_t) top.size(), params_base.sampling.affect_prime_top);
+        const int32_t budget = params_base.sampling.affect_prime_budget;
+        std::string out;
+        int32_t n_tok = 0;
         for (int32_t i = 0; i < n_top; ++i) {
-            for (llama_token t : affect_prime[top[i].second]) {
-                if ((int32_t) out.size() >= budget) {
-                    return out;
-                }
-                out.push_back(t);
+            const std::string & t = affect_prime_text[top[i].second];
+            const int32_t n_cur = vocab != nullptr ? (int32_t) common_tokenize(vocab, t, false, false).size() : 0;
+            if (n_tok + n_cur > budget) {
+                continue;
             }
+            if (!out.empty()) {
+                out += "\n";
+            }
+            out += t;
+            n_tok += n_cur;
         }
         return out;
+    }
+
+    // add the mood exemplar to the system message of a chat request (before the template renders it)
+    void affect_prime_inject(json & body) {
+        if (params_base.sampling.affect_prime_budget <= 0 || affect_prime_text.empty()) {
+            return;
+        }
+        llama_affect_state st;
+        {
+            std::lock_guard<std::mutex> lock(affect_mutex);
+            if (affect_has_state) {
+                st = affect_state;
+            } else {
+                llama_affect_state_default(&st);
+            }
+        }
+        const std::string text = affect_prime_pick(st);
+        if (text.empty()) {
+            return;
+        }
+        if (!body.contains("messages") || !body.at("messages").is_array() || body.at("messages").size() == 0) {
+            return;
+        }
+        json & msgs = body.at("messages");
+        for (size_t i = 0; i < msgs.size(); ++i) {
+            json & m = msgs.at(i);
+            if (!m.is_object() || !m.contains("role") || !m.contains("content")) {
+                continue;
+            }
+            const std::string role = m.at("role");
+            if (role != "system") {
+                continue;
+            }
+            if (!m.at("content").is_string()) {
+                return; // multimodal system content: leave it alone
+            }
+            m["content"] = m.at("content").get<std::string>() + "\n" + text;
+            return;
+        }
+        // no system message: put one in front
+        json nm = json::object();
+        nm["role"]    = "system";
+        nm["content"] = text;
+        json arr = json::array();
+        arr.push_back(nm);
+        for (size_t i = 0; i < msgs.size(); ++i) {
+            arr.push_back(msgs.at(i));
+        }
+        body["messages"] = arr;
     }
 
     // Phase 6.2: push the emotion state into the context for the attention salience bias
@@ -1444,6 +1498,19 @@ public:
             if (cv.n_embd <= 0 || cv.data.empty()) {
                 SRV_WRN("affect: failed to load direction vector %s\n", fname.c_str());
                 continue;
+            }
+            {
+                bool finite = true;
+                for (float v : cv.data) {
+                    if (!std::isfinite(v)) {
+                        finite = false;
+                        break;
+                    }
+                }
+                if (!finite) {
+                    SRV_WRN("affect: direction vector %s has non-finite values - skipped (rebuild it: scripts/build_directions.py --force)\n", fname.c_str());
+                    continue;
+                }
             }
             if (affect_dir_n_embd == 0) {
                 affect_dir_n_embd = cv.n_embd;
@@ -1514,11 +1581,32 @@ public:
                 dot   += h[i] * dir[off + i];
                 dnorm += dir[off + i] * dir[off + i];
             }
-            if (dnorm <= 1e-12f) {
+            if (!(dnorm > 1e-12f)) {
                 continue;
             }
             const float cos = dot / (hnorm * sqrtf(dnorm));
-            stim[e] = std::max(0.0f, std::min(1.0f, cos * affect_probe_scale));
+            if (!std::isfinite(cos) || cos <= 0.0f) {
+                continue;
+            }
+            stim[e] = std::min(1.0f, cos * affect_probe_scale);
+        }
+
+        // optional debug aid: AFFECT_PROBE_DEBUG=1 logs the strongest probe values of the first tokens
+        if (getenv("AFFECT_PROBE_DEBUG") != nullptr) {
+            static int n_dbg = 0;
+            if (n_dbg < 8) {
+                int emax = -1;
+                float smax = 0.0f;
+                for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
+                    if (stim[e] > smax) {
+                        smax = stim[e];
+                        emax = e;
+                    }
+                }
+                SRV_INF("probe[%d]: |h|=%.3f top stim=%.3f (%s)\n", n_dbg, (double) hnorm, (double) smax,
+                        emax >= 0 ? llama_affect_emotion_name(emax) : "none");
+                ++n_dbg;
+            }
         }
 
         common_sampler_affect_apply_event(smpl, stim, LLAMA_AFFECT_SOURCE_SELF_APPRAISE);
@@ -5834,6 +5922,16 @@ private:
                 affect_probe_read(slot.smpl.get());
             }
 
+            // publish the live state so /affect (and the GUI bars) follow the generation as it happens
+            {
+                llama_affect_state st_live;
+                if (common_sampler_affect_get_state(slot.smpl.get(), &st_live)) {
+                    std::lock_guard<std::mutex> lock(affect_mutex);
+                    affect_state     = st_live;
+                    affect_has_state = true;
+                }
+            }
+
             // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
             const int64_t t_now = ggml_time_us();
 
@@ -6365,20 +6463,6 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     data);
 
             task.affect_text = affect_text;
-
-            // phase 6.3: hidden KV priming prefix from the mood carried into this request
-            {
-                llama_tokens prime;
-                {
-                    std::lock_guard<std::mutex> lock(ctx_server.affect_mutex);
-                    if (ctx_server.affect_has_state) {
-                        prime = ctx_server.affect_prime_for_state(ctx_server.affect_state);
-                    }
-                }
-                if (!prime.empty()) {
-                    task.tokens.prepend(prime);
-                }
-            }
 
             task.apply_chat_session(chat_session);
 
@@ -7034,6 +7118,7 @@ void server_routes::init_routes() {
         auto res = create_response();
         std::vector<raw_buffer> files;
         json body = json::parse(req.body);
+        ctx_server.affect_prime_inject(body);
         common_chat_session session;
         json body_parsed = oaicompat_chat_params_parse(
             ctx_server.vocab,

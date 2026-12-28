@@ -74,6 +74,13 @@ const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT] = {
     /* INTENT        */ 0.90f,
 };
 
+// seconds for a stream of tokens to pull an emotion to the level of its stimulus
+static const float LLAMA_AFFECT_RISE_TAU = 3.0f;
+
+// how long a chemical interaction keeps pushing: a sustained deviation shifts the target of
+// the other chemical by rate * this, so the interactions stay bounded like the emotions
+static const float LLAMA_AFFECT_INTERACTION_TAU = 10.0f;
+
 const float LLAMA_AFFECT_REGARD_DEFAULT[LLAMA_AFFECT_N_REGARD] = {
     /* TRUST       */  0.00f,
     /* RESPECT     */  0.00f,
@@ -223,6 +230,7 @@ void llama_affect_reset(struct llama_affect * a) {
     }
     a->state.n_memory = 0;
     a->t_last_us = 0;
+    a->t_obs_us  = 0;
     if (a->rng_state == 0) {
         a->rng_state = 0x9e3779b9u;
     }
@@ -247,6 +255,7 @@ static float llama_affect_noise(uint32_t * state) {
 void llama_affect_init(struct llama_affect * a, int64_t now_us, int32_t self_source) {
     llama_affect_reset(a);
     a->t_last_us  = now_us;
+    a->t_obs_us   = now_us;
     a->self_source = self_source;
 }
 
@@ -278,22 +287,38 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
         a->state.adaptation[e] *= powf(0.5f, dt / 120.0f);
     }
 
-    // moodiness: the more charged, the more the state drifts on its own
+    // moodiness: the more charged, the more the state drifts on its own (scales with sqrt(dt) so
+    // the drift does not depend on the token rate)
     {
         const float q = llama_affect_charge(a);
         if (q > 0.0f) {
-            const float amp = 0.02f * q;
+            const float amp = 0.02f * q * sqrtf(std::min(dt, 1.0f));
             for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
                 a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + amp * llama_affect_noise(&a->rng_state));
             }
         }
     }
 
-    // chemicals decay towards their (drifting) baseline
-    for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
-        const auto & info = LLAMA_AFFECT_CHEMICALS[c];
-        const float k = powf(0.5f, dt / info.half_life);
-        a->state.chemicals[c] = a->state.baselines[c] + (a->state.chemicals[c] - a->state.baselines[c]) * k;
+    // chemicals follow the emotions: the release table sets a target level (baseline + the
+    // weighted emotions, clamped) and the chemical approaches it with its own half-life. a
+    // sustained emotion therefore keeps its chemical signature, a fading one releases it.
+    {
+        float target[LLAMA_AFFECT_N_CHEMICALS];
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            target[c] = a->state.baselines[c];
+        }
+        for (const auto & r : LLAMA_AFFECT_RELEASES) {
+            target[r.chemical] += r.weight * a->state.emotions[r.emotion];
+        }
+        // precursor / inhibition: a sustained deviation of one chemical shifts the target of another
+        for (const auto & it : LLAMA_AFFECT_INTERACTIONS) {
+            target[it.to] += it.rate * LLAMA_AFFECT_INTERACTION_TAU * llama_affect_dev(a, it.from);
+        }
+        for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
+            const float tgt = llama_affect_clamp01(target[c]);
+            const float k = 1.0f - powf(0.5f, dt / LLAMA_AFFECT_CHEMICALS[c].half_life);
+            a->state.chemicals[c] = llama_affect_clamp01(a->state.chemicals[c] + (tgt - a->state.chemicals[c]) * k);
+        }
     }
 
     // allostasis: a sustained chemical level slowly becomes the new trait baseline
@@ -325,16 +350,6 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us) {
             a->state.regard[r] = LLAMA_AFFECT_REGARD_DEFAULT[r] +
                     (a->state.regard[r] - LLAMA_AFFECT_REGARD_DEFAULT[r]) * k_reg;
         }
-    }
-
-    // chemical -> chemical interactions (explicit step on the deviations from baseline)
-    const float dt_i = std::min(dt, 10.0f);
-    float delta[LLAMA_AFFECT_N_CHEMICALS] = {};
-    for (const auto & it : LLAMA_AFFECT_INTERACTIONS) {
-        delta[it.to] += it.rate * llama_affect_dev(a, it.from) * dt_i;
-    }
-    for (int c = 0; c < LLAMA_AFFECT_N_CHEMICALS; ++c) {
-        a->state.chemicals[c] = llama_affect_clamp01(a->state.chemicals[c] + delta[c]);
     }
 }
 
@@ -408,21 +423,37 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
     const float fear_reg = a->state.regard[LLAMA_AFFECT_REGARD_FEAR];
     const float aff_reg  = a->state.regard[LLAMA_AFFECT_REGARD_AFFECTION];
 
-    float delta[LLAMA_AFFECT_N_EMOTIONS];
+    // the observation weight: a message is one whole event (w = 1); a stream of tokens (own
+    // thoughts, the sampled tokens, the probe) moves the state at the pace of the text - w comes
+    // from the time since the previous token, so the reaction does not depend on the token rate
+    const bool message_level = source == LLAMA_AFFECT_SOURCE_INPUT     ||
+                               source == LLAMA_AFFECT_SOURCE_CLASSIFIER ||
+                               source == LLAMA_AFFECT_SOURCE_INTENT     ||
+                               source == LLAMA_AFFECT_SOURCE_EMPATHY;
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    float w = 1.0f;
+    if (!message_level) {
+        const float dt = a->t_obs_us > 0 ? std::max(0.0f, std::min(5.0f, (float) (now_us - a->t_obs_us) * 1e-6f)) : 0.3f;
+        w = 1.0f - expf(-dt / LLAMA_AFFECT_RISE_TAU);
+    }
+    a->t_obs_us = now_us;
+
     for (int e = 0; e < LLAMA_AFFECT_N_EMOTIONS; ++e) {
         float raw = llama_affect_clamp01(stimulus[e]) * g_eff * sensitivity;
         if (from_user && (fear_reg != 0.0f || aff_reg != 0.0f)) {
             raw *= llama_affect_regard_emotion_mult(fear_reg, aff_reg, e);
         }
+        // the stimulus pulls the emotion towards itself and never past it, so a long stream of
+        // weak signals settles at the level of the signal instead of accumulating without bound
+        const float target = llama_affect_clamp01(raw);
+        if (target <= a->state.emotions[e]) {
+            continue;
+        }
         // habituation: repeated exposure to the same stimulus gives a smaller reaction
-        delta[e] = raw / (1.0f + 2.0f * a->state.adaptation[e]);
-        a->state.adaptation[e] = llama_affect_clamp01(a->state.adaptation[e] + 0.15f * raw);
-        a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + delta[e]);
-    }
-
-    for (const auto & r : LLAMA_AFFECT_RELEASES) {
-        a->state.chemicals[r.chemical] = llama_affect_clamp01(
-                a->state.chemicals[r.chemical] + delta[r.emotion] * r.weight);
+        const float step = (target - a->state.emotions[e]) * w / (1.0f + 2.0f * a->state.adaptation[e]);
+        a->state.adaptation[e] = llama_affect_clamp01(a->state.adaptation[e] + 0.15f * target * w);
+        a->state.emotions[e] = llama_affect_clamp01(a->state.emotions[e] + step);
     }
 
     if (from_user) {

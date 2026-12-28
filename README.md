@@ -57,7 +57,9 @@ Every profile in `models.yaml` points at an uncensored (abliterated) build:
 
 Useful flags: `--no-gpu` (CPU), `--no-download`, `--no-build`, `--setup-only`,
 `--beta`, `--temp-k`, `--length`, `--state-file`, `--attn`, `--attn-tau`,
-`--prime`, `--probe`, `--dirs`.
+`--prime`, `--probe`, `--dirs`, `--think-budget` (max thinking tokens, default
+512 - on a CPU-only machine a reply with 1000+ thinking tokens takes 5+ minutes
+at ~3.3 tok/s).
 
 Everything it needs is built on demand: `llama-server` + `llama-cvector-generator`
 (only when the binary is missing or older than the sources), the affect table,
@@ -89,10 +91,17 @@ A hybrid state machine inside the sampler.
   noradrenaline, adrenaline, cortisol, oxytocin, endorphin, GABA, glutamate,
   acetylcholine, testosterone, melatonin, vasopressin, endocannabinoid,
   dynorphin, NPY, CRH, adenosine, orexin, glucose, cytokines, BDNF, histamine,
-  prolactin. Emotions release chemicals (emotion -> chemical signature table),
-  chemicals interact (precursor chains, buffering, inhibition) and decay.
-- **Time scales**: per-token reaction, chemical decay, and allostasis (a
-  sustained chemical level slowly becomes the new trait baseline).
+  prolactin. Emotions set a chemical target (baseline + the emotion -> chemical
+  signature table + the precursor/inhibition interactions), and each chemical
+  approaches it with its own half-life, so a sustained emotion keeps its
+  chemical signature and a fading one releases it.
+- **Time scales**: the stimulus pulls an emotion towards itself (a leaking
+  tracker, never past the stimulus) with a weight that comes from the time
+  since the previous observation (RISE_TAU = 3 s): a message is one event
+  (weight 1), a stream of tokens moves the state at the pace of the text, so a
+  long generation settles at the level of the signal instead of saturating.
+  Each emotion decays with its own half-life; allostasis slowly turns a
+  sustained chemical level into the new trait baseline.
 - **State rules**: habituation (repeated stimulus reacts less), moodiness
   (charge-scaled noise), emotional memory (strong events stored and ruminated
   later), regard.
@@ -211,8 +220,17 @@ contrastive prompt pairs from `data/lexicon.tsv` and drives
 
 ```sh
 python scripts/build_directions.py --model models/<model>.gguf --ngl 99
-# -> steering/<emotion>.gguf for every emotion (use --emotions joy,sadness to limit)
+# -> directions/<emotion>.gguf for every emotion (use --emotions joy,sadness to limit)
 ```
+
+GuiStart does this on demand the first time `--probe` is on (21 model loads, one
+per emotion - slow on CPU). The direction is built with `--method mean` (the
+mean of the contrastive differences): the `pca` method produced NaN tensors on
+some layers, which the probe then read as a stimulus of 1.0. The server also
+rejects non-finite vectors and skips non-positive cosines. Measured cosines are
+small (0.02-0.05 for a plain sentence, ~0.05-0.1 for a clearly emotional one),
+hence the launcher default `--probe 8.0` (a strongly happy prompt lands at
+~0.4 joy stimulus).
 
 ### 6.2 Emotion-weighted attention
 
@@ -228,12 +246,14 @@ own fill and is not covered).
 
 ### 6.3 KV priming (hidden prefix)
 
-`--affect-prime N` prepends up to `N` tokens of per-emotion exemplar text
-(`data/priming/<emotion>.txt`, `--affect-prime-dir`, top `--affect-prime-top`
-emotions above `--affect-prime-threshold`) to the prompt, so the model starts
-the turn already in the mood. The tokens are part of the prompt prefix (the
-prompt cache reuses them while the top emotions stay the same) but they are not
-part of any message span, so nothing shows in the transcript.
+`--affect-prime N` adds the per-emotion exemplar text (`data/priming/<emotion>.txt`,
+one public-domain book line each; `--affect-prime-dir`, top `--affect-prime-top`
+emotions above `--affect-prime-threshold`, `N` = token budget) to the system
+message of the chat request, before the chat template renders it
+(`affect_prime_inject` in `post_chat_completions`). The model starts the turn
+already in the mood; it is a template-rendered message, never shown in the chat
+transcript. (Prepending raw tokens before the template made the model read the
+line as the user's words - that is why it goes into the system message.)
 
 ### Dropped: forward-pass steering
 
@@ -249,7 +269,13 @@ with attention bias + probe readout. The direction vector files and
 - Final chat responses carry `meta.affect` = `{emotions, chemicals, charge,
   temperature_scale}`.
 - `GET /affect` -> `{emotions, chemicals, chemical_baselines, regard, charge,
-  temperature, temperature_scale, has_state}`.
+  temperature, temperature_scale, has_state, last_intent}`. While a request is
+  generating the state is published after every token, so the GUI bars follow
+  the generation live.
+- The prompt is replayed through the sampler chain to rebuild the penalties
+  state; the affect sampler is muted while that happens
+  (`llama_sampler_affect_set_update`), so prompt tokens are never appraised as
+  own text, and resetting a sampler chain does not wipe the affect state.
 - `POST /affect` -> `{"action": ...}`:
   - `reset` - emotions 0, chemicals at baseline, regard default
   - `set` - `{emotions?, chemicals?, regard?}`

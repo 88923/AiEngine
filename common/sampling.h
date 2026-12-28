@@ -125,6 +125,7 @@ std::vector<enum common_sampler_type> common_sampler_types_from_chars(const std:
 
 // affect sampler helpers (the affect node is looked up in the sampler chain)
 bool common_sampler_affect_observe(struct common_sampler * gsmpl, const llama_token * tokens, size_t n_tokens, int32_t source);
+bool common_sampler_affect_set_update(struct common_sampler * gsmpl, bool update);
 bool common_sampler_affect_apply_event(struct common_sampler * gsmpl, const float * stimulus, int32_t source);
 bool common_sampler_affect_set_source(struct common_sampler * gsmpl, int32_t source);
 bool common_sampler_affect_get_state(const struct common_sampler * gsmpl, llama_affect_state * state);

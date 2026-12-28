@@ -614,7 +614,13 @@ void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, boo
         llama_sampler_accept(gsmpl->grmr, token);
     }
 
+    // the affect sampler learns from the generated tokens only: the prompt is replayed through
+    // the chain (to rebuild the penalties state) and must not be appraised as own text
+    const bool affect_was = is_generated ? false : common_sampler_affect_set_update(gsmpl, false);
     llama_sampler_accept(gsmpl->chain, token);
+    if (!is_generated) {
+        common_sampler_affect_set_update(gsmpl, affect_was);
+    }
 
     gsmpl->prev.push_back(token);
 }
@@ -1305,6 +1311,11 @@ bool common_sampler_affect_apply_event(struct common_sampler * gsmpl, const floa
 bool common_sampler_affect_set_source(struct common_sampler * gsmpl, int32_t source) {
     llama_sampler * node = common_sampler_find_affect(gsmpl);
     return llama_sampler_affect_set_source(node, source);
+}
+
+bool common_sampler_affect_set_update(struct common_sampler * gsmpl, bool update) {
+    llama_sampler * node = common_sampler_find_affect(gsmpl);
+    return llama_sampler_affect_set_update(node, update);
 }
 
 bool common_sampler_affect_get_state(const struct common_sampler * gsmpl, llama_affect_state * state) {

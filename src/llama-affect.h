@@ -101,6 +101,7 @@ int32_t llama_affect_n_intents();
 struct llama_affect {
     struct llama_affect_state state; // everything persistent (emotions, chemicals, baselines, regard, adaptation, memory)
     int64_t  t_last_us;
+    int64_t  t_obs_us;      // time of the last observation (the stimulus dynamics are time based)
     int32_t  self_source; // source used for accepted tokens (THOUGHT / OUTPUT)
     uint32_t rng_state; // moodiness noise
 };
