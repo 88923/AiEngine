@@ -2,14 +2,74 @@
 # Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Local web GUI: proxies llama-server, shows affect bars, offers controls."""
 
+import http.client
 import json
+import socket
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .spec import EMOTIONS, CHEMICALS
 from .util import http_json
+
+# the chat request in flight, so /api/cancel can drop it
+_CHAT = {"conn": None, "cancelled": False}
+_CHAT_LOCK = threading.Lock()
+
+
+def chat_json(url: str, payload: dict, timeout: float = 3600.0):
+    """POST a chat request and keep the connection, so it can be closed on /api/cancel.
+
+    llama-server cancels a generation when the client that asked for it drops the
+    connection, so shutting this socket down from another thread stops the reply.
+    """
+    u = urllib.parse.urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    body = json.dumps(payload).encode("utf-8")
+    try:
+        conn.connect()
+    except Exception as e:
+        return 502, json.dumps({"error": {"message": str(e)}})
+    with _CHAT_LOCK:
+        _CHAT["conn"] = conn
+        _CHAT["cancelled"] = False
+    try:
+        conn.request("POST", u.path or "/", body=body, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        if _CHAT["cancelled"]:
+            return 499, json.dumps({"error": {"message": "cancelled"}})
+        return 502, json.dumps({"error": {"message": str(e)}})
+    finally:
+        with _CHAT_LOCK:
+            if _CHAT["conn"] is conn:
+                _CHAT["conn"] = None
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def chat_cancel() -> bool:
+    """Drop the chat request in flight (no-op when there is none)."""
+    with _CHAT_LOCK:
+        conn = _CHAT["conn"]
+        if conn is None:
+            return False
+        _CHAT["cancelled"] = True
+    try:
+        if conn.sock is not None:
+            conn.sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return True
 
 INDEX_HTML = r"""<!doctype html>
 <html>
@@ -54,8 +114,9 @@ INDEX_HTML = r"""<!doctype html>
     <div class="head" id="head">AiEngine affect console</div>
     <div class="log" id="log"></div>
     <div class="compose">
-      <textarea id="input" placeholder="type a message and press Ctrl+Enter"></textarea>
+      <textarea id="input" placeholder="type a message, Enter sends (Ctrl+Enter for a new line)"></textarea>
       <button id="send" onclick="send()">Send</button>
+      <button id="stop" class="small" onclick="cancelSend()" disabled>Stop</button>
       <button class="small" onclick="resetChat()">Reset chat</button>
     </div>
   </div>
@@ -93,7 +154,9 @@ const REGARD = ["trust", "respect", "affection", "fear", "familiarity"];
 const IDENTITY = __IDENTITY__;
 const IDENTITY_INFO = __IDENTITY_INFO__;
 let history = [{ role: "system", content: IDENTITY }];
+let selfNote = "";
 let busy = false;
+let abortCtl = null;
 function el(id) { return document.getElementById(id); }
 function addMsg(cls, text) {
   const d = document.createElement("div");
@@ -128,6 +191,39 @@ function setBars(names, prefix, obj, bipolar) {
     if (val) val.textContent = v.toFixed(2);
   }
 }
+// how she sees the person she is talking to, from the regard the affect engine keeps. The note
+// only changes when a regard bucket flips: the system message is the KV-cache prefix, so every
+// change re-reads the whole conversation
+function regardVal(r, k) {
+  if (!r) return 0;
+  const v = Array.isArray(r) ? r[REGARD.indexOf(k)] : r[k];
+  return Number(v) || 0;
+}
+function regardNote(r) {
+  if (!r) return "";
+  const parts = [];
+  const fam = regardVal(r, "familiarity"), tr = regardVal(r, "trust"), re = regardVal(r, "respect");
+  const af = regardVal(r, "affection"), fe = regardVal(r, "fear");
+  if (fam < 0.12) parts.push("you have only just met them");
+  else if (fam < 0.4) parts.push("you have talked a few times");
+  else parts.push("you know them well");
+  if (fe > 0.15) parts.push("they make you uneasy");
+  else if (tr < -0.15) parts.push("you do not trust them");
+  else if (tr > 0.15) parts.push("you trust them");
+  if (re > 0.15) parts.push("you respect them");
+  else if (re < -0.15) parts.push("you think little of them");
+  if (af > 0.15) parts.push("you are fond of them");
+  else if (af < -0.15) parts.push("they get on your nerves");
+  return "About the person you are talking to: " + parts.join("; ") + ".";
+}
+function systemMessage() {
+  return selfNote ? IDENTITY + "\n" + selfNote : IDENTITY;
+}
+function applySelfNote(note) {
+  if (note === selfNote) return;
+  selfNote = note;
+  history[0] = { role: "system", content: systemMessage() };
+}
 function showIdentity() {
   const i = IDENTITY_INFO || {};
   el("identity").textContent = (i.name || "?") + ", " + (i.age || "?") + " - " + (i.occupation || "?") + ", " + (i.city || "?");
@@ -158,6 +254,7 @@ async function refreshAffect() {
     setBars(EMOTIONS, "emo-", a.emotions);
     setBars(CHEMICALS, "chem-", a.chemicals);
     setBars(REGARD, "reg-", a.regard, true);
+    applySelfNote(regardNote(a.regard));
     el("note").textContent = a.last_event || "";
   } catch (e) {
     el("s-aff").textContent = "error";
@@ -171,18 +268,23 @@ async function send() {
   inp.value = "";
   busy = true;
   el("send").disabled = true;
-  addMsg("user", text);
+  el("stop").disabled = false;
+  const userEl = addMsg("user", text);
   history.push({ role: "user", content: text });
   const bot = addMsg("bot", "thinking...");
+  abortCtl = new AbortController();
+  let stopped = false;
   try {
     const r = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages: history, stream: false }),
+      signal: abortCtl.signal,
     });
     const j = await r.json();
     if (j.error) {
-      bot.textContent = "error: " + (j.error.message || JSON.stringify(j.error));
+      stopped = (j.error.message === "cancelled");
+      bot.textContent = stopped ? "(stopped)" : ("error: " + (j.error.message || JSON.stringify(j.error)));
     } else {
       const m = j.choices[0].message;
       bot.textContent = "";
@@ -198,20 +300,40 @@ async function send() {
       history.push({ role: "assistant", content: m.content || "" });
     }
   } catch (e) {
-    bot.textContent = "request failed: " + e;
+    stopped = (e && e.name === "AbortError");
+    bot.textContent = stopped ? "(stopped)" : ("request failed: " + e);
   }
+  if (stopped) {
+    // a stopped turn never happened: take both bubbles out, drop the question from the
+    // history and put it back in the box (the server rolls its affect state back too)
+    userEl.remove();
+    bot.remove();
+    history.pop();
+    if (!el("input").value) el("input").value = text;
+  }
+  abortCtl = null;
   busy = false;
   el("send").disabled = false;
+  el("stop").disabled = true;
   el("log").scrollTop = el("log").scrollHeight;
   refreshAffect();
+  // the server notices the dropped connection a moment later and puts its state back
+  if (stopped) setTimeout(refreshAffect, 1500);
+}
+async function cancelSend() {
+  if (!busy) return;
+  el("stop").disabled = true;
+  try { await fetch("/api/cancel", { method: "POST" }); } catch (e) {}
+  if (abortCtl) abortCtl.abort();
 }
 function resetChat() {
-  history = [{ role: "system", content: IDENTITY }];
+  history = [{ role: "system", content: systemMessage() }];
   el("log").innerHTML = "";
   refreshAffect();
 }
 el("input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+  // Enter sends; holding Ctrl (or Shift) gives a new line
+  if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); send(); }
 });
 
 function fillEmoSelect() {
@@ -340,8 +462,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send(400, b'{"error":"bad json"}')
                 return
-            code, body = http_json(self.cfg["server_url"] + "/v1/chat/completions", payload)
+            code, body = chat_json(self.cfg["server_url"] + "/v1/chat/completions", payload)
             self._send(code, body.encode())
+            return
+        if path == "/api/cancel":
+            self._send(200, json.dumps({"ok": True, "stopped": chat_cancel()}).encode())
             return
         if path == "/api/affect":
             code, body = http_json(self.cfg["server_url"] + "/affect", json.loads(raw.decode("utf-8")) if raw else {}, method="POST")

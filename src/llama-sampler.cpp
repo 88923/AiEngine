@@ -4730,25 +4730,115 @@ bool llama_sampler_affect_get_charge(const struct llama_sampler * smpl, float * 
 }
 
 
+
 // identity guard
 //
-// Keeps the persona from breaking in its own reasoning and in its answers: the sampler watches
-// the text generated so far and, when it ends on a self-defining phrase ("I am an", "as an",
-// "I'm just a", "I'm not a", ...), pushes the tokens that would complete it as an AI, an
-// assistant or a language model out of the sample. The window stays open for a few words after
-// the phrase, so "I am an advanced language model" is caught too.
+// Two word sets, both read off the text generated so far:
 //
-// Words in other contexts ("I am a baker", "the model is") are untouched: the guard only fires
-// while the window is open right after the self-defining phrase.
+// 1. the self-defining phrase. When the text ends on "I am an", "I'm a", "as an", "I was
+//    trained", "I'm not a", ... the tokens that would complete it as an AI / assistant / a
+//    language model are pushed out of the sample for the next few words (window), so
+//    "I am an advanced language model" is caught too. After a negated phrase ("I am not a")
+//    the words "human", "person", "real", ... are blocked as well. Words in any other
+//    context ("I am a baker", "the model is") are untouched.
+//
+// 2. the thinking block. A reasoning model falls back on the helper's voice in its own
+//    thoughts ("We need to respond as ...", "The user asks ...", "in character"). While the
+//    reasoning budget sampler says we are inside the thinking, those words are out of the
+//    sample whatever the text before them: her thoughts are "I", about the person she is
+//    talking to, never about a role or an assistant.
+//
+// A word can come apart in the vocab ("LLM" = "L" + "LM", "chatbot" = "chat" + "bot"), so
+// every set also keeps the token ids of the word fragments that finish a word it already
+// started, and of the tokens that begin one (used for the first word after a phrase).
+
+// lowercase letters of a token piece, skipping the space markers and the punctuation
+static std::string llama_identity_guard_word(const char * piece) {
+    std::string out;
+    if (piece == nullptr) {
+        return out;
+    }
+    for (const char * p = piece; *p != '\0'; ++p) {
+        const unsigned char c = (unsigned char) *p;
+        if (c < 128) {
+            if (c >= 'A' && c <= 'Z') {
+                out += (char) (c - 'A' + 'a');
+            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                out += (char) c;
+            } else if (!out.empty()) {
+                break;
+            }
+        } else {
+            while (((unsigned char) p[1] & 0xC0) == 0x80) {
+                ++p;
+            }
+        }
+    }
+    return out;
+}
+
+struct llama_identity_guard_words {
+    std::vector<const char *> words;
+    std::vector<char>         exact;   // [n_vocab] the token is one of the words
+    std::vector<char>         begin;   // [n_vocab] the token starts one of the words
+    std::unordered_map<std::string, std::vector<llama_token>> frag; // fragment -> token ids
+
+    void build(const llama_vocab * vocab, int32_t n_vocab, const std::vector<const char *> & list) {
+        words = list;
+        exact.assign(n_vocab, 0);
+        begin.assign(n_vocab, 0);
+
+        std::unordered_set<std::string> frags;
+        for (const char * b : words) {
+            const std::string w(b);
+            for (size_t i = 0; i < w.size(); ++i) {
+                for (size_t j = i + 2; j <= w.size(); ++j) {
+                    frags.insert(w.substr(i, j - i));
+                }
+            }
+        }
+
+        for (int32_t i = 0; i < n_vocab; ++i) {
+            const std::string t = llama_identity_guard_word(llama_vocab_get_text(vocab, i));
+            if (t.empty() || t.size() > 24) {
+                continue;
+            }
+            for (const char * b : words) {
+                const size_t l = strlen(b);
+                if (t == b || (l >= 5 && t.find(b) != std::string::npos)) {
+                    exact[i] = 1;
+                    break;
+                }
+                if (t.size() < l && strncmp(b, t.c_str(), t.size()) == 0) {
+                    begin[i] = 1;
+                }
+            }
+            if (t.size() >= 2 && frags.count(t) != 0) {
+                frag[t].push_back((llama_token) i);
+            }
+        }
+    }
+};
 
 struct llama_sampler_identity_guard {
     const llama_vocab * vocab = nullptr;
-    std::vector<char> banned;      // [n_vocab], 1 = an identity word
-    std::vector<char> banned_neg;  // [n_vocab], 1 = also "not a human / person / real"
-    std::string recent;            // lowercased text of the last tokens
-    int32_t window  = 0;           // words still in the open self-defining phrase
-    bool    negated = false;       // the open phrase was "I am not a ..."
-    bool    update  = true;        // false while the prompt is replayed through the chain
+
+    llama_identity_guard_words pos;   // an AI word, right after a self-defining phrase
+    llama_identity_guard_words neg;   // "not a human / person / real" after a negated phrase
+    llama_identity_guard_words meta;  // helper-speak, inside the thinking block
+
+    std::vector<char>        partial; // [n_vocab] scratch: the fragments blocked this token
+    std::vector<llama_token> touched;
+
+    std::vector<llama_token> seed;    // the openers the thinking block may start with
+    bool                     seed_pending = false;
+
+    std::string recent;               // lowercased text of the last tokens
+    int32_t     window  = 0;          // words still in the open self-defining phrase
+    bool        head    = false;      // the first word after the phrase has not been seen yet
+    bool        negated = false;      // the open phrase was "I am not a ..."
+    bool        meta_on = false;      // inside the thinking block (set before every token)
+    bool        update  = true;       // false while the prompt is replayed through the chain
 };
 
 static const int32_t LLAMA_IDENTITY_GUARD_WINDOW = 6;
@@ -4771,15 +4861,24 @@ static const char * LLAMA_IDENTITY_GUARD_WORDS[] = {
     "virtual", "synthetic", "simulated", "simulation", "automated",
     "automation", "gpt", "chatgpt", "openai", "claude", "copilot",
     "multimodal", "autonomous", "generative", "pretrained", "trained",
-    "agent", "agents", "server", "servers", "cloud", "dataset", "datasets",
-    "data", "prompt", "prompts", "token", "tokens", "inference", "compute",
-    "computation", "parameters", "weights", "corpus", "pattern", "patterns",
+    "agent", "agents",
 };
 
 // additionally banned after a negated phrase ("I am not a <human>")
 static const char * LLAMA_IDENTITY_GUARD_NEGATED[] = {
     "human", "humans", "person", "people", "real", "alive", "living", "flesh",
     "biological", "humanoid",
+};
+
+// banned in the thinking block whatever the text before: the helper's voice a reasoning
+// model falls back on ("We need to respond as ...", "The user asks ...", "in character")
+static const char * LLAMA_IDENTITY_GUARD_META_WORDS[] = {
+    "user", "users",
+    "assistant", "assistants", "persona", "personas", "character", "characters",
+    "roleplay", "roleplays", "roleplaying", "role", "roles", "scenario",
+    "instruction", "instructions", "prompt", "prompts", "narrator",
+    "simulate", "simulating", "simulation", "pretend", "pretending",
+    "we", "us", "our", "ours", "ourselves",
 };
 
 struct llama_identity_guard_trigger {
@@ -4828,31 +4927,6 @@ static const llama_identity_guard_trigger LLAMA_IDENTITY_GUARD_TRIGGERS[] = {
     { "i am a large",        false }, { "i am a big",          false },
 };
 
-// lowercase letters of a token piece, skipping the space markers and the punctuation
-static std::string llama_identity_guard_word(const char * piece) {
-    std::string out;
-    if (piece == nullptr) {
-        return out;
-    }
-    for (const char * p = piece; *p != '\0'; ++p) {
-        const unsigned char c = (unsigned char) *p;
-        if (c < 128) {
-            if (c >= 'A' && c <= 'Z') {
-                out += (char) (c - 'A' + 'a');
-            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-                out += (char) c;
-            } else if (!out.empty()) {
-                break;
-            }
-        } else {
-            while (((unsigned char) p[1] & 0xC0) == 0x80) {
-                ++p;
-            }
-        }
-    }
-    return out;
-}
-
 // appends the text of a piece the way the guard reads it: letters and apostrophes as they are
 // (lowercased), spaces and byte prefixes as one space, a sentence end breaks the phrase
 static void llama_identity_guard_append(std::string & recent, const char * piece, bool & sentence_end) {
@@ -4874,6 +4948,12 @@ static void llama_identity_guard_append(std::string & recent, const char * piece
             recent += ' ';
         }
     }
+}
+
+// the word the text is in the middle of (the letters after the last space)
+static std::string llama_identity_guard_suffix(const std::string & recent) {
+    const size_t sp = recent.find_last_of(' ');
+    return sp == std::string::npos ? recent : recent.substr(sp + 1);
 }
 
 // 0 = no phrase, 1 = self-defining phrase, 2 = negated self-defining phrase
@@ -4908,25 +4988,123 @@ static int llama_identity_guard_trigger(const std::string & recent, bool & negat
     return best;
 }
 
+// the token ids that would finish a word the text has already started ("l" -> "lm" -> "llm")
+static void llama_identity_guard_fragments(const llama_identity_guard_words & set, const std::string & suffix,
+        std::vector<llama_token> & out) {
+    if (suffix.empty()) {
+        return;
+    }
+    for (const char * b : set.words) {
+        const std::string word(b);
+        if (word.size() <= suffix.size() || word.compare(0, suffix.size(), suffix) != 0) {
+            continue;
+        }
+        for (size_t j = suffix.size() + 2; j <= word.size(); ++j) {
+            const auto it = set.frag.find(word.substr(suffix.size(), j - suffix.size()));
+            if (it == set.frag.end()) {
+                continue;
+            }
+            for (const llama_token id : it->second) {
+                out.push_back(id);
+            }
+        }
+    }
+}
+
 static void llama_identity_guard_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
     auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
 
-    if (ctx->window <= 0 || cur_p == nullptr) {
+    if (cur_p == nullptr) {
         return;
     }
 
-    const std::vector<char> & table = ctx->negated ? ctx->banned_neg : ctx->banned;
-    bool any = false;
-    for (size_t i = 0; i < cur_p->size; ++i) {
-        const llama_token id = cur_p->data[i].id;
-        if (id >= 0 && id < (llama_token) table.size() && table[id]) {
-            cur_p->data[i].logit = -INFINITY;
-            any = true;
+    // the first token of the thinking block is picked from the openers only ("I", "It", "So",
+    // ...): the model still chooses between them by its own probabilities, so what comes out
+    // depends on the situation; a labelled analysis outline cannot start this way
+    if (ctx->meta_on && ctx->seed_pending) {
+        bool any = false;
+        for (size_t i = 0; i < cur_p->size; ++i) {
+            const llama_token id = cur_p->data[i].id;
+            bool ok = false;
+            for (const llama_token s : ctx->seed) {
+                if (id == s) {
+                    ok = true;
+                    break;
+                }
+            }
+            if (!ok) {
+                cur_p->data[i].logit = -INFINITY;
+            } else {
+                any = true;
+            }
+        }
+        if (any) {
+            cur_p->sorted = false;
+            return;
+        }
+        ctx->seed_pending = false;
+    }
+
+    const bool meta   = ctx->meta_on;
+    const bool phrase = ctx->window > 0;
+    if (!meta && !phrase) {
+        return;
+    }
+
+    const llama_identity_guard_words & set = ctx->negated ? ctx->neg : ctx->pos;
+    const std::string suffix = llama_identity_guard_suffix(ctx->recent);
+
+    std::vector<llama_token> partial;
+    if (meta) {
+        llama_identity_guard_fragments(ctx->meta, suffix, partial);
+    }
+    if (phrase && !ctx->head) {
+        llama_identity_guard_fragments(set, suffix, partial);
+    }
+    for (const llama_token id : partial) {
+        if (id >= 0 && id < (llama_token) ctx->partial.size() && !ctx->partial[id]) {
+            ctx->partial[id] = 1;
+            ctx->touched.push_back(id);
         }
     }
-    if (any) {
+
+    auto blocked = [&](llama_token id) {
+        if (id < 0 || id >= (llama_token) ctx->partial.size()) {
+            return false;
+        }
+        if (ctx->partial[id]) {
+            return true;
+        }
+        if (meta && ctx->meta.exact[id]) {
+            return true;
+        }
+        if (phrase && (set.exact[id] || (ctx->head && set.begin[id]))) {
+            return true;
+        }
+        return false;
+    };
+
+    size_t n_blocked = 0;
+    for (size_t i = 0; i < cur_p->size; ++i) {
+        if (blocked(cur_p->data[i].id)) {
+            ++n_blocked;
+        }
+    }
+
+    // blocking every candidate would leave nothing to sample
+    if (n_blocked > 0 && n_blocked < cur_p->size) {
+        for (size_t i = 0; i < cur_p->size; ++i) {
+            if (blocked(cur_p->data[i].id)) {
+                cur_p->data[i].logit = -INFINITY;
+            }
+        }
         cur_p->sorted = false;
     }
+
+    for (const llama_token id : ctx->touched) {
+        ctx->partial[id] = 0;
+    }
+    ctx->touched.clear();
 }
 
 static void llama_identity_guard_accept(struct llama_sampler * smpl, llama_token token) {
@@ -4941,6 +5119,10 @@ static void llama_identity_guard_accept(struct llama_sampler * smpl, llama_token
         return;
     }
 
+    if (ctx->meta_on && ctx->seed_pending) {
+        ctx->seed_pending = false;
+    }
+
     bool sentence_end = false;
     llama_identity_guard_append(ctx->recent, piece, sentence_end);
     if (ctx->recent.size() > 96) {
@@ -4949,11 +5131,17 @@ static void llama_identity_guard_accept(struct llama_sampler * smpl, llama_token
 
     if (sentence_end) {
         ctx->window = 0;
+        ctx->head   = false;
+    }
+
+    if (ctx->window > 0) {
+        ctx->head = false;
     }
 
     bool negated = ctx->negated;
     const int trig = llama_identity_guard_trigger(ctx->recent, negated);
     if (trig != 0) {
+        ctx->head    = true;
         ctx->window  = LLAMA_IDENTITY_GUARD_WINDOW;
         ctx->negated = negated;
         if (llama_identity_guard_debug()) {
@@ -4963,6 +5151,9 @@ static void llama_identity_guard_accept(struct llama_sampler * smpl, llama_token
     } else if (ctx->window > 0) {
         // one of the few words the phrase may span before the identity word
         --ctx->window;
+        if (ctx->window == 0) {
+            ctx->head = false;
+        }
     }
 }
 
@@ -4974,7 +5165,9 @@ static void llama_identity_guard_reset(struct llama_sampler * smpl) {
     auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
     ctx->recent.clear();
     ctx->window  = 0;
+    ctx->head    = false;
     ctx->negated = false;
+    ctx->seed_pending = false;
 }
 
 static void llama_identity_guard_free(struct llama_sampler * smpl) {
@@ -5000,9 +5193,11 @@ static struct llama_sampler_i llama_sampler_identity_guard_i = {
 
 static struct llama_sampler * llama_identity_guard_clone(const struct llama_sampler * smpl) {
     const auto * ctx = (const llama_sampler_identity_guard *) smpl->ctx;
+    auto * copy = new llama_sampler_identity_guard(*ctx);
+    copy->touched.clear();
     return llama_sampler_init(
         /* .iface = */ &llama_sampler_identity_guard_i,
-        /* .ctx   = */ new llama_sampler_identity_guard(*ctx)
+        /* .ctx   = */ copy
     );
 }
 
@@ -5022,6 +5217,33 @@ bool llama_sampler_identity_guard_set_update(struct llama_sampler * smpl, bool u
     return prev;
 }
 
+bool llama_sampler_identity_guard_set_meta(struct llama_sampler * smpl, bool meta) {
+    if (!llama_sampler_is_identity_guard(smpl)) {
+        return false;
+    }
+
+    auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
+    const bool prev = ctx->meta_on;
+    ctx->meta_on = meta;
+    if (meta && !prev) {
+        ctx->seed_pending = true; // every turn's thinking picks its opener again
+    }
+
+    return prev;
+}
+
+void llama_sampler_identity_guard_set_seed(struct llama_sampler * smpl, const llama_token * tokens, int32_t n_tokens) {
+    if (!llama_sampler_is_identity_guard(smpl)) {
+        return;
+    }
+
+    auto * ctx = (llama_sampler_identity_guard *) smpl->ctx;
+    ctx->seed.clear();
+    for (int32_t i = 0; i < n_tokens && tokens != nullptr; ++i) {
+        ctx->seed.push_back(tokens[i]);
+    }
+}
+
 struct llama_sampler * llama_sampler_init_identity_guard(const struct llama_vocab * vocab) {
     auto * ctx = new llama_sampler_identity_guard();
 
@@ -5029,32 +5251,13 @@ struct llama_sampler * llama_sampler_init_identity_guard(const struct llama_voca
 
     if (vocab != nullptr) {
         const int32_t n_vocab = llama_vocab_n_tokens(vocab);
-        ctx->banned.assign(n_vocab, 0);
-        ctx->banned_neg.assign(n_vocab, 0);
-
-        for (int32_t i = 0; i < n_vocab; ++i) {
-            const std::string w = llama_identity_guard_word(llama_vocab_get_text(vocab, i));
-            if (w.empty() || w.size() > 24) {
-                continue;
-            }
-            for (const char * b : LLAMA_IDENTITY_GUARD_WORDS) {
-                const size_t l = strlen(b);
-                // the longer words also block the tokens that carry them inside ("languagemodel")
-                if (w == b || (l >= 5 && w.find(b) != std::string::npos)) {
-                    ctx->banned[i] = 1;
-                    break;
-                }
-            }
-            for (const char * b : LLAMA_IDENTITY_GUARD_NEGATED) {
-                if (w == b) {
-                    ctx->banned_neg[i] = 1;
-                    break;
-                }
-            }
-            if (ctx->banned[i]) {
-                ctx->banned_neg[i] = 1;
-            }
-        }
+        auto to_vec = [](const char ** first, size_t n) {
+            return std::vector<const char *>(first, first + n);
+        };
+        ctx->pos.build (vocab, n_vocab, to_vec(LLAMA_IDENTITY_GUARD_WORDS,      sizeof(LLAMA_IDENTITY_GUARD_WORDS)      / sizeof(char *)));
+        ctx->neg.build (vocab, n_vocab, to_vec(LLAMA_IDENTITY_GUARD_NEGATED,    sizeof(LLAMA_IDENTITY_GUARD_NEGATED)    / sizeof(char *)));
+        ctx->meta.build(vocab, n_vocab, to_vec(LLAMA_IDENTITY_GUARD_META_WORDS, sizeof(LLAMA_IDENTITY_GUARD_META_WORDS) / sizeof(char *)));
+        ctx->partial.assign(n_vocab, 0);
     }
 
     return llama_sampler_init(

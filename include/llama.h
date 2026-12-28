@@ -1704,6 +1704,18 @@ extern "C" {
     /// Returns the previous setting, false if the sampler is not an identity guard.
     LLAMA_API bool llama_sampler_identity_guard_set_update(struct llama_sampler * smpl, bool update);
 
+    /// @details Tell the identity guard whether the next token is inside the thinking block.
+    /// While it is, helper-speak ("we", "the user", "the assistant", "in character", ...) is
+    /// pushed out of the sample, whatever the text before it. Returns the previous setting.
+    LLAMA_API bool llama_sampler_identity_guard_set_meta(struct llama_sampler * smpl, bool meta);
+
+    /// @details The openers the thinking block may start with: the first token of every thinking
+    /// block is picked among these tokens only, by the model's own probabilities. A short list of
+    /// plain openers ("I", "It", "So", ...) keeps the reasoning in her voice instead of the
+    /// labelled analysis outline a reasoning model falls back on, while still letting the model
+    /// choose what fits the moment.
+    LLAMA_API void llama_sampler_identity_guard_set_seed(struct llama_sampler * smpl, const llama_token * tokens, int32_t n_tokens);
+
     /// @details XTC sampler as described in https://github.com/oobabooga/text-generation-webui/pull/6335
     LLAMA_API struct llama_sampler * llama_sampler_init_xtc        (float   p, float   t,     size_t min_keep, uint32_t seed);
 

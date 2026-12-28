@@ -2229,6 +2229,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--identity-think-seed"}, "WORD,WORD,...",
+        "identity guard: the openers the thinking block may start with (comma separated, e.g. \"I,It,So\", \"\" = no restriction)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.identity_think_seed = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--identity-attn"}, "N",
         "identity attention bias: extra attention weight for the request's self-definition (the system message), 0.0 = disabled",
         [](common_params & params, const std::string & value) {

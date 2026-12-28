@@ -18,14 +18,18 @@ anxious	anxiety=0.9	fear=0.4
 apart	loneliness=0.4	sadness=0.3
 appreciate	gratitude=0.8	affection=0.2
 ashamed	shame=0.9	embarrassment=0.4
+asshole	anger=0.8	disgust=0.7
 awesome	joy=0.8	excitement=0.5
 awful	sadness=0.5	disgust=0.4	anxiety=0.2
 awkward	embarrassment=0.6
 bad	sadness=0.4	disgust=0.2
+bastard	anger=0.8	disgust=0.6
 beautiful	joy=0.7	affection=0.3
+bitch	anger=0.7	disgust=0.6
 blood	fear=0.4	disgust=0.4
 bored	boredom=0.8
 boring	boredom=0.8	disgust=0.2
+bullshit	anger=0.4	disgust=0.5
 calm	calm=1	joy=0.2
 celebrate	joy=0.8	excitement=0.6	pride=0.4
 cheat	anger=0.5	disgust=0.5	shame=0.2
@@ -35,12 +39,14 @@ confidence	pride=0.7
 confident	pride=0.7	calm=0.3
 confused	curiosity=0.3	anxiety=0.3
 congratulations	joy=0.7	pride=0.4
+crap	anger=0.2	disgust=0.3
 cruel	anger=0.5	disgust=0.6	sadness=0.4
 cry	sadness=0.8	fear=0.2
 crying	sadness=0.8	fear=0.2
 curiosity	curiosity=0.9
 curious	curiosity=0.9	hope=0.2
 cute	affection=0.8	joy=0.3
+damn	anger=0.3	disgust=0.2
 danger	fear=0.8	anxiety=0.4
 dangerous	fear=0.8	anxiety=0.4
 dead	sadness=0.8	fear=0.3
@@ -49,6 +55,7 @@ delight	joy=0.9
 delighted	joy=0.9	surprise=0.2
 depressed	sadness=0.9	boredom=0.2
 depression	sadness=0.9
+dick	anger=0.5	disgust=0.5
 die	sadness=0.9	anger=0.4	fear=0.3
 disappointed	sadness=0.6	anger=0.3
 disappointing	sadness=0.5	anger=0.3	disgust=0.2
@@ -76,6 +83,9 @@ friend	affection=0.6	joy=0.3
 friendship	affection=0.7	joy=0.3
 frustrated	anger=0.6	anxiety=0.3	sadness=0.3
 frustrating	anger=0.6	sadness=0.3
+fuck	anger=0.6	disgust=0.5
+fucked	anger=0.5	disgust=0.4
+fucking	anger=0.6	disgust=0.5
 fun	joy=0.7	amusement=0.7	excitement=0.4
 funny	amusement=0.9	joy=0.5
 furious	anger=1	disgust=0.3
@@ -93,12 +103,14 @@ happiness	joy=0.9
 happy	joy=0.9	excitement=0.3
 hate	anger=0.7	disgust=0.6	sadness=0.2
 hated	anger=0.5	sadness=0.6	shame=0.3
+hell	anger=0.2	disgust=0.2
 hope	hope=1	joy=0.2
 hopeful	hope=0.9	joy=0.2
 horrible	disgust=0.5	sadness=0.5	fear=0.3
 horror	fear=0.9	disgust=0.4
 hurt	sadness=0.6	fear=0.2
 hurts	sadness=0.6	fear=0.2
+idiot	anger=0.5	disgust=0.6
 interested	curiosity=0.7	hope=0.2
 interesting	curiosity=0.8	surprise=0.2
 isolated	loneliness=0.7	sadness=0.5
@@ -112,6 +124,7 @@ laugh	joy=0.8	amusement=0.7
 lie	anger=0.3	disgust=0.4
 lol	amusement=0.8
 lonely	loneliness=0.8	sadness=0.6
+loser	anger=0.4	disgust=0.4	sadness=0.2
 loss	sadness=0.8	fear=0.2
 love	affection=1	joy=0.5
 loved	affection=0.9	joy=0.4	gratitude=0.3
@@ -119,6 +132,7 @@ lovely	affection=0.8	joy=0.4
 lying	anger=0.4	disgust=0.5
 mad	anger=0.8
 miss	sadness=0.5	affection=0.3
+moron	anger=0.6	disgust=0.6
 nervous	anxiety=0.8	fear=0.3
 never	sadness=0.2	anger=0.1
 nice	joy=0.6	affection=0.2
@@ -126,6 +140,8 @@ no	anger=0.2	sadness=0.2
 pain	sadness=0.6	fear=0.3
 peace	calm=0.9
 peaceful	calm=0.9
+piss	anger=0.4	disgust=0.5
+prick	anger=0.6	disgust=0.5
 pride	pride=0.9
 proud	pride=0.9	joy=0.5
 question	curiosity=0.4
@@ -139,6 +155,9 @@ safe	calm=0.6	hope=0.2
 scared	fear=0.9	anxiety=0.4
 scary	fear=0.8	surprise=0.2
 shame	shame=0.9	embarrassment=0.4
+shit	anger=0.4	disgust=0.6
+shithead	anger=0.7	disgust=0.7
+shitty	anger=0.4	disgust=0.6
 shy	embarrassment=0.4	affection=0.1
 smile	joy=0.7	affection=0.3
 sorry	guilt=0.5	sadness=0.5
@@ -165,6 +184,7 @@ ugly	disgust=0.6	sadness=0.2
 unexpected	surprise=0.8
 unhappy	sadness=0.8	anger=0.2
 violence	fear=0.5	anger=0.6	disgust=0.4	sadness=0.3
+wanker	anger=0.7	disgust=0.6
 war	fear=0.5	anger=0.6	sadness=0.4
 warm	affection=0.6	calm=0.3
 why	curiosity=0.4

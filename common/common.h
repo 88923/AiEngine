@@ -288,6 +288,11 @@ struct common_params_sampling {
     int32_t affect_prime_top         = 2;      // how many emotions to prime with
     bool    identity_guard           = false;  // identity guard sampler: block the self-defining "I am an AI" completions
     float   identity_attn            = 0.0f;   // identity (self) attention bias strength (0.0 = disabled)
+    // the openers the thinking block may start with (comma separated, "" = no restriction); the
+    // first token of the thinking is picked among them by the model's own probabilities
+    // openers taken from how a person's thoughts are written in a novel: the pronoun, the
+    // interjection, the plain lead-in - never a labelled analysis outline
+    std::string identity_think_seed  = "I,I'm,I've,I'd,I'll,It,It's,That,That's,This,He,She,They,Them,We,Us,So,Well,Now,Here,There,Yes,No,Look,Wait,Right,All,And,But,If,What,Why,How";
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 

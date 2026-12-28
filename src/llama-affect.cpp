@@ -77,6 +77,10 @@ const float LLAMA_AFFECT_SOURCE_GAIN[LLAMA_AFFECT_SOURCE_COUNT] = {
 // seconds for a stream of tokens to pull an emotion to the level of its stimulus
 static const float LLAMA_AFFECT_RISE_TAU = 3.0f;
 
+// meanness: the mean anger+disgust of a message's words (from the token table) above which a
+// message aimed at her counts as a slight, however it is worded
+static const float LLAMA_AFFECT_MEAN_HOSTILE = 0.25f;
+
 // how long a chemical interaction keeps pushing: a sustained deviation shifts the target of
 // the other chemical by rate * this, so the interactions stay bounded like the emotions
 static const float LLAMA_AFFECT_INTERACTION_TAU = 10.0f;
@@ -637,7 +641,10 @@ static const llama_affect_intent_rule LLAMA_AFFECT_INTENTS[] = {
       "|you are useless|you're useless|you suck|shut up|i hate you|nobody likes you|you're worthless"
       "|you are worthless|you're pathetic|you are pathetic|you're dumb|you are dumb|you idiot|you fool"
       "|you're trash|you are trash|you're a joke|you are a joke|you're disgusting|you are disgusting"
-      "|you're so dumb|you're so stupid|you're an embarrassment|get lost|you never help|you always fail",
+      "|you're so dumb|you're so stupid|you're an embarrassment|get lost|you never help|you always fail"
+      "|fuck you|fuck u|fuck off|go fuck yourself|fuck yourself|screw you|screw off|piss off|stfu"
+      "|shut the fuck up|shut your mouth|damn you|go to hell|drop dead|asshole|arsehole|bastard|bitch"
+      "|prick|dickhead|wanker|motherfucker|dipshit|jackass|scumbag|loser|piece of shit|you shit",
       { -0.08f, -0.10f, -0.08f, 0.008f, 0.0f },
       { LLAMA_AFFECT_INTENT_EMO(ANGER, 0.55f), LLAMA_AFFECT_INTENT_EMO(DISGUST, 0.25f), LLAMA_AFFECT_INTENT_EMO(SADNESS, 0.20f) } },
 
@@ -933,6 +940,20 @@ static std::string llama_affect_token_word(const struct llama_vocab * vocab, lla
     return w;
 }
 
+// second person: the message is aimed at her ("you", "your", "you're", ...)
+static bool llama_affect_is_self_word(const std::string & w) {
+    static const char * words[] = {
+        "you", "your", "yours", "yourself", "youre", "you're", "youve", "youll", "youd",
+        "u", "ur", "ya", "ye",
+    };
+    for (const char * n : words) {
+        if (w == n) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // indices of the intent rules matched by the (lowercased) text; returns the number of matches
 static int32_t llama_affect_intent_match(const std::string & lower, int32_t * ids, int32_t max_ids) {
     const int32_t n_rules = llama_affect_n_intents();
@@ -1070,6 +1091,9 @@ bool llama_affect_state_appraise_text(struct llama_affect_state * state,
     int int_left = 0;
     int dim_left = 0;
 
+    bool  aimed       = false; // the message says "you"
+    float hostile_sum = 0.0f;  // sum of anger + disgust over its words
+
     for (int i = 0; i < n; ++i) {
         const llama_token t = toks[i];
         if (t < 0 || t >= n_vocab) {
@@ -1079,6 +1103,9 @@ bool llama_affect_state_appraise_text(struct llama_affect_state * state,
         // modifiers: a negation kills the next few words, an intensifier lifts them
         const std::string word = llama_affect_token_word(vocab, t);
         if (!word.empty()) {
+            if (llama_affect_is_self_word(word)) {
+                aimed = true;
+            }
             if (llama_affect_is_negation_word(word)) {
                 neg_left = 3;
                 int_left = 0;
@@ -1115,8 +1142,35 @@ bool llama_affect_state_appraise_text(struct llama_affect_state * state,
             stimulus[e] = ggml_fp16_to_fp32(row[e]) * f;
             avg[e] += stimulus[e];
         }
+        hostile_sum += stimulus[LLAMA_AFFECT_EMO_ANGER] + stimulus[LLAMA_AFFECT_EMO_DISGUST];
         llama_affect_observe(&a, stimulus, source, gain);
         ++n_used;
+    }
+
+    // meanness: the token table's own reading of the message - hostile words aimed at her.
+    // The intent rules below are a fixed list of phrases; this catches a slight however it
+    // is worded ("you're a walking disaster" hits as well as "you are stupid").
+    if (aimed && n_used > 0) {
+        float hostile = hostile_sum / (float) n_used;
+        if (strchr(text, '?') != nullptr) {
+            hostile *= 0.5f; // a question is less of an attack ("are you angry?")
+        }
+        if (hostile >= LLAMA_AFFECT_MEAN_HOSTILE) {
+            const float w = llama_affect_clamp01(hostile * 1.6f);
+            float st[LLAMA_AFFECT_N_EMOTIONS] = {};
+            st[LLAMA_AFFECT_EMO_ANGER]   = llama_affect_clamp01(0.55f * w * emph);
+            st[LLAMA_AFFECT_EMO_DISGUST] = llama_affect_clamp01(0.25f * w * emph);
+            st[LLAMA_AFFECT_EMO_SADNESS] = llama_affect_clamp01(0.20f * w * emph);
+            llama_affect_observe(&a, st, LLAMA_AFFECT_SOURCE_INTENT, gain);
+
+            static const float regard[LLAMA_AFFECT_N_REGARD] = { -0.08f, -0.10f, -0.08f, 0.008f, 0.0f };
+            const float rk = gain * emph * w;
+            for (int k = 0; k < LLAMA_AFFECT_N_REGARD; ++k) {
+                if (regard[k] != 0.0f) {
+                    a.state.regard[k] = llama_affect_regard_clamp(k, a.state.regard[k] + regard[k] * rk);
+                }
+            }
+        }
     }
 
     // pragmatics: what the words mean (praise, insult, threat, apology, request, ...)

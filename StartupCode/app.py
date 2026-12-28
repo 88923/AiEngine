@@ -49,6 +49,7 @@ def main() -> int:
     ap.add_argument("--attn-tau", type=float, default=0.0, help="recency decay of the attention bias in tokens (0 = flat)")
     ap.add_argument("--prime", type=int, default=48, help="KV priming prefix token budget (0 = off)")
     ap.add_argument("--prime-dir", default="data/priming", help="directory with per-emotion priming texts")
+    ap.add_argument("--think-openers", default=None, help="comma separated thinking openers ('' = no restriction, default = the built-in literary set)")
     ap.add_argument("--identity-attn", type=float, default=1.0, help="identity (self) attention bias strength: keeps her self-definition in mind (0 = off)")
     ap.add_argument("--no-identity-guard", action="store_true", help="disable the identity guard sampler (blocks the \"I am an AI / assistant / language model\" completions)")
     ap.add_argument("--no-browser", action="store_true")
@@ -127,6 +128,8 @@ def main() -> int:
             cmd += ["--identity-guard"]
         if args.identity_attn > 0.0:
             cmd += ["--identity-attn", str(args.identity_attn)]
+        if args.think_openers is not None:
+            cmd += ["--identity-think-seed", args.think_openers]
         print("starting:", " ".join(cmd))
         proc = subprocess.Popen(cmd)
         wait_health(server_url, proc)

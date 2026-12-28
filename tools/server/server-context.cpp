@@ -520,6 +520,13 @@ struct server_slot {
     std::function<void(int /* id_slot */)>   callback_on_release;
     std::function<void(const server_slot &)> callback_on_reset; // called before reset()
 
+    // the turn that is running: the affect state it started from, so a request the client drops
+    // leaves the state (and the state file) as if the message had never been sent
+    llama_affect_state affect_prev = {};
+    std::string        affect_prev_intent;
+    bool               affect_prev_valid = false;
+    bool               cancelled         = false; // the client dropped the request
+
     // this is for printing timings with slot progress, not part of metrics
     int64_t t_print_last = 0;
     int32_t n_gen_last = 0;
@@ -578,6 +585,10 @@ struct server_slot {
         audio_commit_rows.clear();
         inp_embd.clear();
         rt.reset();
+
+        affect_prev_valid = false;
+        affect_prev_intent.clear();
+        cancelled = false;
     }
 
     void init_sampler() const {
@@ -2206,16 +2217,29 @@ private:
                 if (slot.stats.n_gen > 0) {
                     metrics_on_prediction(slot);
                 }
-                // remember the affect state for the next request
+                // remember the affect state for the next request. A request the client dropped
+                // never happened: the state it started from goes back in, file included
                 if (slot.smpl) {
                     llama_affect_state st;
-                    if (common_sampler_affect_get_state(slot.smpl.get(), &st)) {
+                    bool ok = common_sampler_affect_get_state(slot.smpl.get(), &st);
+                    const bool rollback = slot.cancelled && slot.affect_prev_valid;
+                    if (rollback) {
+                        st = slot.affect_prev;
+                        ok = true;
+                    }
+                    if (ok) {
                         {
                             std::lock_guard<std::mutex> lock(affect_mutex);
                             affect_state = st;
                             affect_has_state = true;
+                            if (rollback) {
+                                affect_last_intent = slot.affect_prev_intent;
+                            }
                         }
                         affect_state_save_file(st);
+                        if (rollback) {
+                            SLT_INF(slot, "%s", "affect: request cancelled, state rolled back to before it\n");
+                        }
                     }
                 }
             };
@@ -2848,9 +2872,16 @@ private:
         if (slot.smpl) {
             {
                 std::lock_guard<std::mutex> lock(affect_mutex);
+                // the state this turn starts from: a request the client drops is rolled back to it
                 if (affect_has_state) {
                     common_sampler_affect_set_state(slot.smpl.get(), &affect_state);
+                    slot.affect_prev = affect_state;
+                } else {
+                    llama_affect_state_default(&slot.affect_prev);
                 }
+                slot.affect_prev_intent = affect_last_intent;
+                slot.affect_prev_valid  = true;
+                slot.cancelled          = false;
             }
 
             // the raw text gives the pragmatics (negation, emphasis, intent); the token spans are the fallback
@@ -4015,6 +4046,7 @@ private:
                     // release slot linked with the task id
                     for (auto & slot : slots) {
                         if (slot.task && slot.task->id == task.id_target) {
+                            slot.cancelled = true;
                             slot.release();
                             break;
                         }

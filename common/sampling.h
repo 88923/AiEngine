@@ -127,6 +127,7 @@ std::vector<enum common_sampler_type> common_sampler_types_from_chars(const std:
 bool common_sampler_affect_observe(struct common_sampler * gsmpl, const llama_token * tokens, size_t n_tokens, int32_t source);
 bool common_sampler_affect_set_update(struct common_sampler * gsmpl, bool update);
 bool common_sampler_identity_guard_set_update(struct common_sampler * gsmpl, bool update);
+bool common_sampler_identity_guard_set_meta(struct common_sampler * gsmpl, bool meta);
 bool common_sampler_affect_apply_event(struct common_sampler * gsmpl, const float * stimulus, int32_t source);
 bool common_sampler_affect_set_source(struct common_sampler * gsmpl, int32_t source);
 bool common_sampler_affect_get_state(const struct common_sampler * gsmpl, llama_affect_state * state);

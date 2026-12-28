@@ -436,8 +436,30 @@ struct common_sampler * common_sampler_init(
 
         // identity guard: block the self-defining "I am an AI / assistant / language model" completions
         if (params.identity_guard) {
-            samplers.push_back(llama_sampler_init_identity_guard(vocab));
-            LOG_INF("%s: identity guard enabled\n", __func__);
+            llama_sampler * guard = llama_sampler_init_identity_guard(vocab);
+            // the openers the thinking block may start with ("I,It,So,..."); sampled among them
+            std::vector<llama_token> openers;
+            std::string rest = params.identity_think_seed;
+            while (!rest.empty()) {
+                const size_t comma = rest.find(',');
+                std::string word = rest.substr(0, comma);
+                rest = comma == std::string::npos ? std::string() : rest.substr(comma + 1);
+                const size_t a = word.find_first_not_of(" \t");
+                const size_t b = word.find_last_not_of(" \t");
+                if (a == std::string::npos) {
+                    continue;
+                }
+                word = word.substr(a, b - a + 1);
+                const auto toks = common_tokenize(vocab, word, false, false);
+                if (!toks.empty()) {
+                    openers.push_back(toks[0]);
+                }
+            }
+            if (!openers.empty()) {
+                llama_sampler_identity_guard_set_seed(guard, openers.data(), (int32_t) openers.size());
+            }
+            samplers.push_back(guard);
+            LOG_INF("%s: identity guard enabled (%zu thinking openers)\n", __func__, openers.size());
         }
 
         for (const auto & cnstr : params.samplers) {
@@ -770,6 +792,19 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
 
             return id;
         }
+    }
+
+    // the identity guard blocks helper-speak inside the thinking block only; the reasoning
+    // budget sampler is the one that knows when that is
+    {
+        bool thinking = false;
+        if (rbudget != nullptr) {
+            const auto state = common_reasoning_budget_get_state(rbudget);
+            thinking = state == REASONING_BUDGET_COUNTING ||
+                       state == REASONING_BUDGET_FORCING ||
+                       state == REASONING_BUDGET_WAITING_UTF8;
+        }
+        common_sampler_identity_guard_set_meta(gsmpl, thinking);
     }
 
     // apply reasoning budget first
@@ -1311,6 +1346,11 @@ static llama_sampler * common_sampler_find_identity_guard(struct common_sampler 
 bool common_sampler_identity_guard_set_update(struct common_sampler * gsmpl, bool update) {
     llama_sampler * node = common_sampler_find_identity_guard(gsmpl);
     return llama_sampler_identity_guard_set_update(node, update);
+}
+
+bool common_sampler_identity_guard_set_meta(struct common_sampler * gsmpl, bool meta) {
+    llama_sampler * node = common_sampler_find_identity_guard(gsmpl);
+    return llama_sampler_identity_guard_set_meta(node, meta);
 }
 
 static llama_sampler * common_sampler_find_affect(struct common_sampler * gsmpl) {

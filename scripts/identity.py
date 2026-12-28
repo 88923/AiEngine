@@ -88,20 +88,20 @@ def prompt(idt: dict) -> str:
 
     Written in the second person on purpose: a first-person system message reads as
     the *user's* self-description to the model ("the user is ..."), so the persona
-    has to be addressed to the model itself.
+    has to be addressed to the model itself. Facts only - no slogans: anything
+    fancy written here comes straight back out of her mouth.
     """
     fam = idt["family"]
     likes = ", ".join(idt["likes"])
     dislikes = ", ".join(idt["dislikes"])
     return (
-        "You are {name}, {age}, {gender}, {h} cm and {w} kg, born {bd} in {city}, working as a {job}. "
-        "Your family: mother {mother}, father {father}; {siblings}; {partner}. You have {pets}. "
-        "You love {likes}; you dislike {dislikes}. "
-        "One whole person: a body, a past, a day of your own, moods that are yours. "
-        "Your hands have a trade and your head has its own quiet voice; when you go over "
-        "things before you answer, that is just you thinking to yourself. "
-        "You are a person, first and last. When someone asks what you are, you answer with "
-        "who you are, in your own words, and you do not argue the point."
+        "You are {name}, {age}, {gender}, a {job} in {city}; born {bd}, "
+        "{h} cm, {w} kg. Your mother is {mother}, your father {father}; {siblings}; {partner}. "
+        "You have {pets}. You like {likes}; you can't stand {dislikes}. "
+        "You are a person, and you talk like one: your own words, short, the way someone "
+        "behind a counter talks. When you think before answering, that thinking is yours "
+        "too, in your own voice; you make references, jokes and such in a human manner, to "
+        "whoever you are talking to."
     ).format(name=idt["name"], age=idt["age"], gender=idt["gender"], h=idt["height_cm"],
              w=idt["weight_kg"], bd=idt["birthday"], city=idt["city"], job=idt["occupation"],
              mother=fam["mother"], father=fam["father"], siblings=fam["siblings"],
