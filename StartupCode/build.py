@@ -3,6 +3,7 @@
 """Automatic build of llama-server (MSVC + CMake + Ninja, CUDA when available)."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,15 +29,13 @@ def find_cvector_generator() -> Path | None:
     return None
 
 
-def find_vcvars() -> Path | None:
-    if os.name != "nt":
-        return None
+def _vs_install_roots() -> list[Path]:
     roots: list[Path] = []
     vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
     if vswhere.exists():
         try:
             out = subprocess.run(
-                [str(vswhere), "-latest", "-products", "*",
+                [str(vswhere), "-all", "-products", "*", "-prerelease",
                  "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                  "-property", "installationPath", "-nologo"],
                 capture_output=True, text=True, timeout=30)
@@ -46,17 +45,58 @@ def find_vcvars() -> Path | None:
                     roots.append(Path(line))
         except Exception:
             pass
-    for base in (r"C:\Program Files\Microsoft Visual Studio\2022",
-                 r"C:\Program Files (x86)\Microsoft Visual Studio\2022"):
-        p = Path(base)
-        if p.is_dir():
-            for sub in ("BuildTools", "Community", "Professional", "Enterprise"):
-                roots.append(p / sub)
-    for r in roots:
-        cand = r / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
-        if cand.exists():
-            return cand
-    return None
+    for base in (Path(r"C:\Program Files\Microsoft Visual Studio"),
+                 Path(r"C:\Program Files (x86)\Microsoft Visual Studio")):
+        if base.is_dir():
+            for year in base.iterdir():
+                if year.is_dir():
+                    for sub in ("BuildTools", "Community", "Professional", "Enterprise", "Preview"):
+                        roots.append(year / sub)
+    return roots
+
+
+def _msvc_ver(vcvars: Path) -> int | None:
+    """_MSC_VER of the toolchain behind a vcvars64.bat (14.50.35717 -> 1950)."""
+    # <install>/VC/Auxiliary/Build/vcvars64.bat -> <install>
+    root = vcvars.parents[3]
+    ver = ""
+    try:
+        ver = (root / "VC" / "Auxiliary" / "Build" /
+               "Microsoft.VCToolsVersion.default.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    if not ver:
+        tools = root / "VC" / "Tools" / "MSVC"
+        try:
+            dirs = sorted((d.name for d in tools.iterdir() if d.is_dir()), reverse=True)
+            ver = dirs[0] if dirs else ""
+        except OSError:
+            ver = ""
+    parts = ver.split(".")
+    try:
+        return 1900 + int(parts[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def find_all_vcvars() -> list[tuple[Path, int | None]]:
+    """every installed x64 MSVC toolchain, newest first: (vcvars64.bat, _MSC_VER)"""
+    found: list[tuple[Path, int | None]] = []
+    seen: set[Path] = set()
+    for root in _vs_install_roots():
+        vcv = root / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+        if vcv.exists() and vcv not in seen:
+            seen.add(vcv)
+            found.append((vcv, _msvc_ver(vcv)))
+    found.sort(key=lambda t: t[1] or 0, reverse=True)
+    return found
+
+
+def find_vcvars() -> Path | None:
+    if os.name != "nt":
+        return None
+    all_vc = find_all_vcvars()
+    return all_vc[0][0] if all_vc else None
 
 
 def find_cmake() -> Path | None:
@@ -90,6 +130,74 @@ def find_ninja() -> Path | None:
     return None
 
 
+def find_nvcc() -> Path | None:
+    exe = shutil.which("nvcc")
+    if exe:
+        return Path(exe)
+    for env in ("CUDA_PATH", "CUDA_HOME"):
+        p = os.environ.get(env)
+        if p:
+            cand = Path(p) / "bin" / ("nvcc.exe" if os.name == "nt" else "nvcc")
+            if cand.exists():
+                return cand
+    return None
+
+
+def _nvcc_release(nvcc: Path) -> str:
+    # .../CUDA/v11.8/bin/nvcc.exe -> 11.8
+    for part in reversed(nvcc.parts):
+        m = re.match(r"v?(\d+\.\d+)", part)
+        if m:
+            return m.group(1)
+    return "?"
+
+
+def _nvcc_msvc_limits(nvcc: Path) -> tuple[int, int] | None:
+    """the _MSC_VER range nvcc accepts (read from its own host_config.h)"""
+    hdr = nvcc.parent.parent / "include" / "crt" / "host_config.h"
+    try:
+        text = hdr.read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r"_MSC_VER\s*<\s*(\d{4})\s*\|\|\s*_MSC_VER\s*>=\s*(\d{4})", text)
+        if m:
+            return int(m.group(1)), int(m.group(2)) - 1
+    except OSError:
+        pass
+    rel = _nvcc_release(nvcc)
+    major = int(rel.split(".")[0]) if rel != "?" else 0
+    if major >= 13:
+        return 1910, 1960
+    if major >= 12:
+        return 1910, 1944
+    if major:
+        return 1910, 1939
+    return None
+
+
+def _vs_name(msvc: int | None) -> str:
+    if msvc is None:
+        return "an unknown MSVC toolchain"
+    if msvc >= 1950:
+        return "Visual Studio 2026 (MSVC %d)" % msvc
+    if msvc >= 1930:
+        return "Visual Studio 2022 (MSVC %d)" % msvc
+    if msvc >= 1920:
+        return "Visual Studio 2019 (MSVC %d)" % msvc
+    return "Visual Studio 2017 (MSVC %d)" % msvc
+
+
+def print_cuda_help(nvcc: Path, msvc: int | None, limits: tuple[int, int] | None) -> None:
+    rel = _nvcc_release(nvcc)
+    print("[build] CUDA %s could not build with %s" % (rel, _vs_name(msvc)))
+    if limits and msvc is not None and not (limits[0] <= msvc <= limits[1]):
+        print("[build] nvcc %s only accepts MSVC %d-%d" % (rel, limits[0], limits[1]))
+    print("[build] to get GPU acceleration, pick one:")
+    print("[build]   - install a newer CUDA that supports this compiler (the newest CUDA always supports the newest Visual Studio):")
+    print("[build]       winget install Nvidia.CUDA")
+    print("[build]       https://developer.nvidia.com/cuda-downloads")
+    print("[build]   - install an older MSVC toolset (Visual Studio 2019/2022 Build Tools) - the newest one nvcc supports is picked automatically")
+    print("[build]   - or stay on the CPU build (GuiStart.py --no-cuda)")
+
+
 _SRC_EXT = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cu", ".cuh", ".cmake"}
 _SRC_DIRS = ("src", "include", "common", "tools", "ggml")
 
@@ -121,6 +229,93 @@ def server_is_stale(srv: Path) -> bool:
     return newest_source_mtime() > built
 
 
+def _is_configured(build_dir: Path) -> bool:
+    # a configure that died halfway leaves CMakeCache.txt behind without any build files
+    return (build_dir / "CMakeCache.txt").exists() and (
+        (build_dir / "build.ninja").exists() or (build_dir / "Makefile").exists())
+
+
+def _cache_cuda(build_dir: Path) -> bool | None:
+    try:
+        text = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    m = re.search(r"^GGML_CUDA:BOOL=(\w+)", text, re.M)
+    return m.group(1).upper() == "ON" if m else None
+
+
+def _run_cmake_build(cmake: Path, build_dir: Path, use_cuda: bool, configured: bool,
+                     vcvars: Path | None = None, cuda_flags: str | None = None) -> int:
+    build_dir.mkdir(parents=True, exist_ok=True)
+    cfg = [str(cmake), "-S", str(ROOT), "-B", str(build_dir),
+           "-DCMAKE_BUILD_TYPE=Release",
+           "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
+           "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
+    if cuda_flags:
+        cfg.append("-DCMAKE_CUDA_FLAGS=" + cuda_flags)
+    # --parallel: all cores
+    targets = [str(cmake), "--build", str(build_dir), "--parallel",
+               "--target", "llama-server", "llama-cvector-generator"]
+
+    if configured:
+        # incremental: ninja re-runs cmake itself when a CMakeLists changed
+        print("[build] incremental build ...")
+    else:
+        print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
+
+    if os.name == "nt":
+        if vcvars is None:
+            vcvars = find_vcvars()
+        if vcvars is None:
+            raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
+        # one .bat, so the quoting of the paths through cmd.exe stays sane
+        steps = ["@echo off", 'call "%s" >nul' % vcvars]
+        if not configured:
+            if find_ninja() is not None:
+                cfg += ["-G", "Ninja"]
+            steps.append(subprocess.list2cmdline(cfg))
+            steps.append("if errorlevel 1 exit /b 1")
+        steps.append(subprocess.list2cmdline(targets))
+        bat = build_dir / "_affine_build.bat"
+        bat.parent.mkdir(parents=True, exist_ok=True)
+        bat.write_text("\r\n".join(steps) + "\r\n", encoding="utf-8")
+        return subprocess.run([str(bat)]).returncode
+    if not configured:
+        if shutil.which("ninja"):
+            cfg += ["-G", "Ninja"]
+        r = subprocess.run(cfg)
+        if r.returncode != 0:
+            return r.returncode
+    return subprocess.run(targets).returncode
+
+
+def _build_plan(use_cuda: bool) -> list[tuple[bool, Path | None, str | None]]:
+    """(cuda, vcvars, cuda flags) attempts, best first."""
+    newest_vc = find_vcvars()
+    nvcc = find_nvcc() if use_cuda else None
+    if nvcc is None:
+        return [(False, newest_vc, None)]
+    limits = _nvcc_msvc_limits(nvcc)
+    installed = find_all_vcvars() if os.name == "nt" else []
+    if not installed:
+        return [(True, None, None), (False, None, None)]
+
+    newest_vc, newest_msc = installed[0]
+    if limits is None or newest_msc is None or limits[0] <= newest_msc <= limits[1]:
+        return [(True, newest_vc, None), (False, newest_vc, None)]
+
+    print("[build] nvcc %s does not support %s (accepts MSVC %d-%d)"
+          % (_nvcc_release(nvcc), _vs_name(newest_msc), limits[0], limits[1]))
+    plan: list[tuple[bool, Path | None, str | None]] = []
+    older = [(vc, m) for vc, m in installed if m is not None and limits[0] <= m <= limits[1]]
+    if older:
+        print("[build] using %s instead for the CUDA build" % _vs_name(older[0][1]))
+        plan.append((True, older[0][0], None))
+    plan.append((True, newest_vc, "-allow-unsupported-compiler"))
+    plan.append((False, newest_vc, None))
+    return plan
+
+
 def ensure_server(args) -> Path:
     srv = find_server()
     if srv is not None:
@@ -142,47 +337,41 @@ def ensure_server(args) -> Path:
         raise SystemExit("cmake not found - install CMake or Visual Studio Build Tools")
 
     build_dir = ROOT / "build"
-    configured = (build_dir / "CMakeCache.txt").exists()
+    build_dir.mkdir(parents=True, exist_ok=True)
+    configured = _is_configured(build_dir)
 
-    use_cuda = (not args.no_cuda) and (
-        shutil.which("nvcc") is not None or bool(os.environ.get("CUDA_PATH")))
+    use_cuda = (not args.no_cuda) and find_nvcc() is not None
+    cached_cuda = _cache_cuda(build_dir) if configured else None
+    if cached_cuda is not None and cached_cuda != use_cuda:
+        print("[build] build cache was configured with cuda=%s - reconfiguring for cuda=%s"
+              % ("ON" if cached_cuda else "OFF", "ON" if use_cuda else "OFF"))
+        shutil.rmtree(build_dir, ignore_errors=True)
+        build_dir.mkdir(parents=True, exist_ok=True)
+        configured = False
 
-    cfg = [str(cmake), "-S", str(ROOT), "-B", str(build_dir),
-           "-DCMAKE_BUILD_TYPE=Release",
-           "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
-           "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
-    targets = [str(cmake), "--build", str(build_dir), "--target", "llama-server", "llama-cvector-generator"]
+    plan = _build_plan(use_cuda)
+    nvcc = find_nvcc()
+    limits = _nvcc_msvc_limits(nvcc) if nvcc is not None else None
 
-    if configured:
-        # incremental: ninja re-runs cmake itself when a CMakeLists changed
-        print("[build] incremental build ...")
-    else:
-        print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
+    last_rc = 0
+    cuda_failed = False
+    for i, (cuda, vc, flags) in enumerate(plan):
+        if i > 0:
+            # every retry starts clean: a failed CUDA configure leaves half-written files
+            print("[build] retrying with cuda=%s%s"
+                  % ("ON" if cuda else "OFF", (" (%s)" % flags) if flags else ""))
+            shutil.rmtree(build_dir, ignore_errors=True)
+        last_rc = _run_cmake_build(cmake, build_dir, cuda, configured if i == 0 else False,
+                                   vcvars=vc, cuda_flags=flags)
+        if last_rc == 0:
+            break
+        cuda_failed = cuda_failed or cuda
 
-    if os.name == "nt":
-        vcv = find_vcvars()
-        if vcv is None:
-            raise SystemExit("no MSVC toolchain found (need Visual Studio Build Tools with C++ tools)")
-        # one .bat, so the quoting of the paths through cmd.exe stays sane
-        steps = ["@echo off", 'call "%s" >nul' % vcv]
-        if not configured:
-            if find_ninja() is not None:
-                cfg += ["-G", "Ninja"]
-            steps.append(subprocess.list2cmdline(cfg))
-        steps.append(subprocess.list2cmdline(targets))
-        bat = build_dir / "_affine_build.bat"
-        bat.write_text("\r\n".join(steps) + "\r\n", encoding="utf-8")
-        r = subprocess.run([str(bat)])
-    else:
-        if not configured:
-            if shutil.which("ninja"):
-                cfg += ["-G", "Ninja"]
-            r = subprocess.run(cfg)
-            if r.returncode != 0:
-                raise SystemExit("cmake configure failed")
-        r = subprocess.run(targets)
-    if r.returncode != 0:
+    if last_rc != 0:
         raise SystemExit("build of llama-server failed")
+    if cuda_failed and nvcc is not None:
+        print_cuda_help(nvcc, _msvc_ver(plan[-1][1]) if plan[-1][1] else None, limits)
+
     srv = find_server()
     if srv is None:
         raise SystemExit("build finished but llama-server was not found under build/bin")
