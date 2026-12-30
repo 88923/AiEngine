@@ -6,9 +6,12 @@ import json
 import urllib.error
 import urllib.request
 
-def http_json(url: str, payload: dict | None = None, method: str | None = None, timeout: float = 600.0):
+def http_json(url: str, payload: dict | None = None, method: str | None = None, timeout: float = 600.0,
+              api_key: str | None = None):
     data = None
     headers = {}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"

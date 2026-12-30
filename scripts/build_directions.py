@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 EMOTIONS = [
     "joy", "sadness", "anger", "fear", "anxiety", "disgust", "surprise",
@@ -115,7 +116,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="path to the GGUF model")
     ap.add_argument("--out", default="directions", help="output directory for <emotion>.gguf (default: directions)")
-    ap.add_argument("--lexicon", default="data/lexicon.tsv")
+    ap.add_argument("--lexicon", action="append", default=None,
+                    help="TSV lexicon file (repeatable; default: language lexicons from identity.json)")
     ap.add_argument("--generator", help="path to llama-cvector-generator")
     ap.add_argument("--emotions", help="comma separated subset (default: all 21)")
     ap.add_argument("--pairs", type=int, default=6, help="max contrastive pairs per emotion (default 6)")
@@ -140,7 +142,20 @@ def main() -> int:
     prompts_dir = out_dir / "prompts"
     prompts_dir.mkdir(parents=True, exist_ok=True)
 
-    lex = load_lexicon(Path(args.lexicon) if Path(args.lexicon).is_absolute() else ROOT / args.lexicon)
+    lex: dict[str, dict[str, float]] = {}
+    lex_paths = []
+    if args.lexicon:
+        for item in args.lexicon:
+            p = Path(item)
+            lex_paths.append(p if p.is_absolute() else ROOT / p)
+    else:
+        try:
+            from StartupCode import langdata
+            lex_paths = langdata.lexicon_paths(langdata.identity_languages())
+        except Exception:
+            lex_paths = [ROOT / "data" / "lexicon.tsv"]
+    for p in lex_paths:
+        lex.update(load_lexicon(p))
     emotions = EMOTIONS
     if args.emotions:
         wanted = [e.strip().lower() for e in args.emotions.split(",") if e.strip()]

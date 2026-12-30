@@ -1,0 +1,59 @@
+# config.AiEngine - AiEngine launcher/engine settings (plain text)
+#
+# GuiStart.py creates this file automatically when it is missing.
+# Lines starting with # are comments. Key names match the command-line flags
+# (dashes become underscores). Command-line flags override values set here.
+# Blank optional/numeric values fall back to built-in defaults.
+
+[engine]
+# paths (blank = auto: pick from models/ or download; build/binary auto)
+model =
+server =
+table =
+hf_file =
+
+# ports (blank = use AiWorker/share.AiEngine or 8080 / 8077)
+server_port =
+gui_port =
+
+# model / build
+ctx_size = 16384
+ngl = 99
+no_gpu = false
+rebuild = false
+no_build = false
+no_cuda = false
+no_download = false
+no_table = false
+setup_only = false
+hf_repo = mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF
+quant = Q4_K_M
+
+# affect engine
+beta = 0.5
+temp_k = 0.5
+gain = 1.0
+clamp = 1.5
+length = 2.0
+state_file = data/affect_state.json
+dirs = directions
+probe = 8.0
+attn = 0.5
+attn_tau = 0.0
+prime = 48
+prime_dir =
+think_budget = 256
+think_openers =
+identity_attn = 0.5
+no_identity_guard = true
+# password for the configure page API + GET/POST /api/identity (blank = no password;
+# env AIENGINE_API_PASSWORD)
+api_password =
+
+# launcher behavior
+no_browser = false
+no_start_server = false
+# show model thinking blocks / debug details in the local GUI
+debug = false
+# local configure page port (0 = disabled; http://127.0.0.1:8076/)
+configure_port = 8076

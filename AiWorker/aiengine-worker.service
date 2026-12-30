@@ -1,0 +1,19 @@
+[Unit]
+Description=AiWorker (llama-server + affect engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aiengine
+Group=aiengine
+WorkingDirectory=/opt/AiEngine
+ExecStart=/opt/AiEngine/.venv/bin/python /opt/AiEngine/GuiStart.py --no-browser
+Environment=PYTHONUNBUFFERED=1
+# Optional: override the default config location
+# Environment=AIENGINE_SHARE_CONFIG=/opt/AiEngine/AiWorker/share.AiEngine
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

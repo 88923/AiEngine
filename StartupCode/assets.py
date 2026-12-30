@@ -7,42 +7,73 @@ import sys
 from pathlib import Path
 
 from .spec import ROOT, EMOTIONS
+from . import langdata
 
 # Hidden KV priming exemplars (one short line per emotion, from public-domain books).
 PRIMING = {
-    "joy":           "I am the happiest creature in the world.",
-    "sadness":       "'Tis better to have loved and lost than never to have loved at all.",
-    "anger":         "I'd strike the sun if it insulted me.",
-    "fear":          "The oldest and strongest emotion of mankind is fear, and the oldest and strongest kind of fear is fear of the unknown.",
-    "anxiety":       "True! - nervous - very, very dreadfully nervous I had been and am; but why will you say that I am mad?",
-    "disgust":       "The horror! The horror!",
-    "surprise":      "Curiouser and curiouser!",
-    "curiosity":     "It is not down on any map; true places never are.",
-    "excitement":    "There she blows!",
-    "affection":     "Whatever our souls are made of, his and mine are the same.",
-    "gratitude":     "I will honour Christmas in my heart, and try to keep it all the year.",
-    "pride":         "I am no bird; and no net ensnares me: I am a free human being with an independent will.",
-    "shame":         "O shame! where is thy blush?",
-    "guilt":         "Will all great Neptune's ocean wash this blood clean from my hand?",
-    "hope":          "If Winter comes, can Spring be far behind?",
-    "calm":          "I went to the woods because I wished to live deliberately, to front only the essential facts of life.",
-    "boredom":       "Vanity of vanities, saith the Preacher, vanity of vanities; all is vanity.",
-    "loneliness":    "From childhood's hour I have not been as others were; I have not seen as others saw.",
-    "envy":          "O, beware, my lord, of jealousy; It is the green-eyed monster which doth mock the meat it feeds on.",
-    "amusement":     "Why is a raven like a writing-desk?",
-    "embarrassment": "I wish I hadn't cried so much!",
+    "joy":           "I feel like I could run all the way home and not get tired.",
+    "sadness":       "I keep picking up my phone to tell her something, then I remember I can't.",
+    "anger":         "I'm so mad I can barely get the words out.",
+    "fear":          "My heart's going hard and I can't make myself look.",
+    "anxiety":       "I've checked the door three times already and I still don't feel sure.",
+    "disgust":       "The smell hit me before I even walked in. I wanted to turn right back around.",
+    "surprise":      "Well, I did not see that coming.",
+    "curiosity":     "Wait, how does that actually work? I want to see it.",
+    "excitement":    "I can't sit still, I swear.",
+    "affection":     "I just want to be near him, that's all.",
+    "gratitude":     "Thanks. Really, I mean it.",
+    "pride":         "I did that. Me. And I'm not going to pretend I'm not pleased.",
+    "shame":         "I wish I could sink through the floor.",
+    "guilt":         "I should have called. I know I should have.",
+    "hope":          "Maybe it'll work out. It has to, right?",
+    "calm":          "Nothing to do right now. The kettle's on, the window's open.",
+    "boredom":       "I've read the same page four times. Nothing's sticking.",
+    "loneliness":    "The flat's too quiet when she's gone.",
+    "envy":          "It's not that I want her life, exactly. I just want that one thing.",
+    "amusement":     "I don't know why that was so funny. It really wasn't.",
+    "embarrassment": "Oh God, did everyone see that?",
+}
+
+PRIMING_SV = {
+    "joy":           "Jag är så glad att jag skulle kunna dansa genom hela kvarteret.",
+    "sadness":       "Jag sträcker mig efter telefonen för att berätta något för henne, innan jag kommer ihåg.",
+    "anger":         "Jag är så förbannad att jag knappt får fram orden.",
+    "fear":          "Hjärtat slår hårt och jag kan bara inte titta.",
+    "anxiety":       "Jag har kollat dörren tre gånger och är fortfarande inte säker.",
+    "disgust":       "Lukten slog emot mig innan jag ens kom in. Jag ville bara vända om.",
+    "surprise":      "Ja, det hade jag verkligen inte räknat med.",
+    "curiosity":     "Vänta, hur funkar det egentligen? Jag vill se.",
+    "excitement":    "Jag kan inte sitta still, ärligt talat.",
+    "affection":     "Jag vill bara vara nära honom, det är allt.",
+    "gratitude":     "Tack. Jag menar det verkligen.",
+    "pride":         "Det var jag som gjorde det. Och jag tänker inte låtsas att jag inte är nöjd.",
+    "shame":         "Jag önskar att jag kunde sjunka genom golvet.",
+    "guilt":         "Jag borde ha ringt. Jag vet det.",
+    "hope":          "Kanske går det vägen. Det måste det väl?",
+    "calm":          "Ingenting att göra just nu. Vattnet puttrar, fönstret står öppet.",
+    "boredom":       "Jag har läst samma sida fyra gånger. Fastnar ingenting.",
+    "loneliness":    "Lägenheten är för tyst när hon är borta.",
+    "envy":          "Det är inte så att jag vill ha hennes liv. Jag vill bara ha den där enda saken.",
+    "amusement":     "Jag vet inte varför det var så roligt. Det var det egentligen inte.",
+    "embarrassment": "Herregud, såg alla det där?",
+}
+
+PRIMING_BY_LANG = {
+    "en": PRIMING,
+    "sv": PRIMING_SV,
 }
 
 
-def ensure_priming(directory: str = "data/priming") -> Path:
-    """Write the per-emotion priming texts when they are missing."""
+def ensure_priming(directory: str | Path = "data/priming", language: str = "en") -> Path:
+    """Write the per-emotion priming texts when they are missing for this language."""
     d = Path(directory)
     if not d.is_absolute():
         d = ROOT / d
     d.mkdir(parents=True, exist_ok=True)
-    missing = [e for e in EMOTIONS if e in PRIMING and not (d / (e + ".txt")).exists()]
+    priming = PRIMING_BY_LANG.get(language, PRIMING)
+    missing = [e for e in EMOTIONS if e in priming and not (d / (e + ".txt")).exists()]
     for e in missing:
-        (d / (e + ".txt")).write_text(PRIMING[e] + "\n", encoding="utf-8")
+        (d / (e + ".txt")).write_text(priming[e] + "\n", encoding="utf-8")
     if missing:
         print("[prime] wrote %d exemplars into %s" % (len(missing), d))
     return d
@@ -70,8 +101,11 @@ def ensure_directions(model: Path, args) -> Path | None:
         return None
     ngl = 0 if getattr(args, "no_gpu", False) else getattr(args, "ngl", 0)
     print("[dirs] building per-emotion direction vectors in %s (runs the model once per emotion)" % out)
-    r = subprocess.run([sys.executable, str(script), "--model", str(model),
-                        "--out", str(out), "--ngl", str(ngl)])
+    cmd = [sys.executable, str(script), "--model", str(model),
+           "--out", str(out), "--ngl", str(ngl)]
+    for lex in langdata.lexicon_paths(langdata.identity_languages()):
+        cmd += ["--lexicon", str(lex)]
+    r = subprocess.run(cmd)
     if r.returncode != 0 or not directions_ready(out):
         print("[dirs] WARN: direction vectors incomplete - probe readout stays disabled")
         return None

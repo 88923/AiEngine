@@ -1,0 +1,94 @@
+# AiEngine affect lexicon (Swedish): word<TAB>emotion=value ...
+# emotions: joy sadness anger fear anxiety disgust surprise curiosity excitement affection gratitude pride shame guilt hope calm boredom loneliness envy amusement embarrassment
+# values are clamped to [0, 1]
+
+glad	joy=0.9
+lycklig	joy=0.9
+glädje	joy=0.9	excitement=0.3
+nöjd	joy=0.6	pride=0.4
+underbar	joy=0.8	affection=0.4
+fantastisk	joy=0.8	surprise=0.4	excitement=0.4
+härlig	joy=0.8	affection=0.2
+bra	joy=0.4	calm=0.2
+ledsen	sadness=0.9
+sorg	sadness=0.9
+sorgsen	sadness=0.8
+olycklig	sadness=0.8
+besviken	sadness=0.6	anger=0.2
+gråter	sadness=0.8
+deprimerad	sadness=0.9
+arg	anger=0.8	disgust=0.4
+ilsken	anger=0.8
+förbannad	anger=0.9	disgust=0.4
+irriterad	anger=0.6	disgust=0.2
+frustrerad	anger=0.5	anxiety=0.3
+rasande	anger=0.9
+hat	anger=0.8	disgust=0.5
+dum	anger=0.3	disgust=0.3
+idiot	anger=0.7	disgust=0.6
+rädd	fear=0.9	anxiety=0.4
+rädsla	fear=0.9
+skrämd	fear=0.8
+livrädd	fear=0.9
+fasa	fear=0.7	disgust=0.5
+panik	fear=0.8	anxiety=0.6
+orolig	anxiety=0.8	fear=0.4
+oro	anxiety=0.8
+ångest	anxiety=0.9	fear=0.5
+nervös	anxiety=0.8
+stressad	anxiety=0.7	anger=0.2
+äckel	disgust=0.9
+äcklig	disgust=0.9
+motbjudande	disgust=0.8
+avsky	disgust=0.9	anger=0.4
+vidrig	disgust=0.8
+överraskad	surprise=0.8
+förvånad	surprise=0.8
+chockad	surprise=0.6	fear=0.4
+häpnad	surprise=0.7
+nyfiken	curiosity=0.8
+nyfikenhet	curiosity=0.9
+undrar	curiosity=0.6
+spännande	excitement=0.7	curiosity=0.3
+entusiastisk	excitement=0.8
+ivrig	excitement=0.7
+upphetsad	excitement=0.8
+kärlek	affection=0.9
+älskar	affection=0.9	joy=0.4
+ön	affection=0.6
+vänlig	affection=0.6	calm=0.2
+kram	affection=0.7
+tacksam	gratitude=0.8	affection=0.2
+tacksamhet	gratitude=0.9
+tack	gratitude=0.6
+stolt	pride=0.8	joy=0.4
+stolthet	pride=0.9
+prestation	pride=0.6	joy=0.3
+skam	shame=0.9	embarrassment=0.4
+skäms	shame=0.8
+pinsam	embarrassment=0.7	shame=0.4
+skuld	guilt=0.8	shame=0.3
+skyldig	guilt=0.7
+ånger	guilt=0.7	sadness=0.3
+hopp	hope=0.8
+hoppfull	hope=0.9
+lugn	calm=0.9
+lugnande	calm=0.8
+avslappnad	calm=0.8
+uttråkad	boredom=0.9
+tråkig	boredom=0.8	disgust=0.2
+trist	boredom=0.7	sadness=0.2
+långtråkig	boredom=0.8
+ensam	loneliness=0.8	sadness=0.5
+ensamhet	loneliness=0.9
+övergiven	loneliness=0.8	sadness=0.6
+avundsjuk	envy=0.8
+avund	envy=0.9
+svartsjuk	envy=0.8	anger=0.3
+rolig	amusement=0.8	joy=0.4
+humor	amusement=0.8
+skrattar	amusement=0.7	joy=0.4
+kul	amusement=0.7	joy=0.3
+komisk	amusement=0.8
+generad	embarrassment=0.8	shame=0.3
+rodnar	embarrassment=0.7

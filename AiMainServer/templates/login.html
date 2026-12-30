@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AiEngine login</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         font-family: system-ui, sans-serif; background: #101418; color: #d6e0ea; }
+  form { width: min(340px, 90vw); background: #18212a; padding: 24px; border-radius: 10px;
+         border: 1px solid #2a3a49; }
+  h1 { font-size: 18px; margin: 0 0 16px; }
+  label { display: block; font-size: 13px; color: #8fa6ba; margin: 10px 0 4px; }
+  input { width: 100%; box-sizing: border-box; padding: 8px; background: #0c1116;
+          color: #d6e0ea; border: 1px solid #2b3a49; border-radius: 6px; }
+  button { margin-top: 16px; width: 100%; padding: 9px; background: #2b5d8a; color: #fff;
+           border: 0; border-radius: 6px; cursor: pointer; }
+  .err { color: #e07a7a; font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<form method="post" action="{{ url_for('login') }}">
+  <h1>AiEngine</h1>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="username">Username</label>
+  <input id="username" name="username" autocomplete="username" required>
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit">Sign in</button>
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+</form>
+</body>
+</html>

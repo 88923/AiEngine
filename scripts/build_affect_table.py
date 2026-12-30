@@ -36,6 +36,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "gguf-py"))
+sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np  # noqa: E402
 from gguf import GGUFReader  # noqa: E402
@@ -118,23 +119,38 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="path to a GGUF model file")
     ap.add_argument("--out", default=None, help="output binary path (default: <model>.affect.bin)")
-    ap.add_argument("--lexicon", default=None, help="extra TSV lexicon merged over data/lexicon.tsv")
+    ap.add_argument("--lexicon", action="append", default=None,
+                    help="extra TSV lexicon merged over the language lexicon (repeatable)")
+    ap.add_argument("--language", action="append", default=None,
+                    help="language code(s) like en, sv, multi (default: identity.json languages)")
     ap.add_argument("--stats", action="store_true", help="print additional statistics")
     args = ap.parse_args()
 
     model_path = Path(args.model)
     out_path = Path(args.out) if args.out else model_path.with_suffix(".affect.bin")
 
+    try:
+        from StartupCode import langdata
+        languages = args.language if args.language else langdata.identity_languages()
+        base_paths = langdata.lexicon_paths(languages)
+    except Exception:
+        base_paths = []
+        legacy = REPO_ROOT / "data" / "lexicon.tsv"
+        if legacy.exists():
+            base_paths = [legacy]
+
     lexicon: dict = {}
     n_base = 0
-    default_lex = REPO_ROOT / "data" / "lexicon.tsv"
-    if default_lex.exists():
-        n_base = load_lexicon(default_lex, lexicon)
+    for path in base_paths:
+        if path.exists():
+            n_base += load_lexicon(path, lexicon)
     n_extra = 0
-    if args.lexicon:
-        n_extra = load_lexicon(Path(args.lexicon), lexicon)
+    for extra in (args.lexicon or []):
+        p = Path(extra)
+        if p.exists():
+            n_extra += load_lexicon(p, lexicon)
     if not lexicon:
-        raise SystemExit("no lexicon loaded (expected data/lexicon.tsv or --lexicon)")
+        raise SystemExit("no lexicon loaded (expected data/<lang>/lexicon.tsv or --lexicon)")
 
     reader = GGUFReader(str(model_path))
 

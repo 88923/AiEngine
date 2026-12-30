@@ -7,6 +7,12 @@ import sys
 from pathlib import Path
 
 from .spec import ROOT
+from . import langdata
+
+
+def _language_key() -> str:
+    return langdata.language_key(langdata.identity_languages())
+
 
 def find_table(model: Path, explicit: str | None) -> Path | None:
     if explicit:
@@ -14,18 +20,26 @@ def find_table(model: Path, explicit: str | None) -> Path | None:
         if not p.is_absolute():
             p = ROOT / p
         return p if p.exists() else None
-    for cand in (model.with_suffix(".affect.bin"), model.parent / (model.stem + ".affect.bin")):
+    key = _language_key()
+    for cand in (model.with_suffix(".affect.%s.bin" % key),
+                 model.parent / (model.stem + ".affect.%s.bin" % key)):
         if cand.exists():
             return cand
     return None
 
 
 def _lexicon_newer(table: Path) -> bool:
-    lex = ROOT / "data" / "lexicon.tsv"
     try:
-        return lex.exists() and lex.stat().st_mtime > table.stat().st_mtime
+        built = table.stat().st_mtime
     except OSError:
-        return False
+        return True
+    for lex in langdata.lexicon_paths(langdata.identity_languages()):
+        try:
+            if lex.stat().st_mtime > built:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def ensure_table(model: Path, args) -> Path | None:
@@ -40,7 +54,8 @@ def ensure_table(model: Path, args) -> Path | None:
     if chk.returncode != 0:
         print("[table] numpy missing, trying: pip install numpy")
         subprocess.run([sys.executable, "-m", "pip", "install", "--user", "numpy"])
-    out = t if t is not None else model.with_suffix(".affect.bin")
+    key = _language_key()
+    out = t if t is not None else model.with_suffix(".affect.%s.bin" % key)
     print("[table] building %s%s" % (out, " (lexicon changed)" if t is not None else ""))
     r = subprocess.run([sys.executable, str(script), "--model", str(model), "--out", str(out)])
     if r.returncode != 0 or not out.exists():

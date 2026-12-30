@@ -1,0 +1,25 @@
+[Unit]
+Description=AiMainServer (public login/chat/queue + worker scheduler)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aiengine
+Group=aiengine
+WorkingDirectory=/opt/AiEngine
+# In-memory scheduler + sticky cache => must stay a single worker process.
+# threads handle concurrent requests.
+ExecStart=/opt/AiEngine/.venv/bin/gunicorn \
+  --workers 1 --threads 16 --timeout 3600 \
+  --bind 127.0.0.1:8000 \
+  --access-logfile - --error-logfile - \
+  AiMainServer.wsgi:app
+Environment=PYTHONUNBUFFERED=1
+# Environment=AIENGINE_SECRET_KEY=change-me-to-a-long-random-string
+# Environment=AIENGINE_COOKIE_SECURE=1
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -157,3 +157,7 @@ AGENTS.local.md
 
 # affect runtime state
 data/affect_state.json
+
+# AiMainServer secrets / users
+AiMainServer/.secret_key
+AiMainServer/users.json

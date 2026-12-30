@@ -316,7 +316,15 @@ def _build_plan(use_cuda: bool) -> list[tuple[bool, Path | None, str | None]]:
     return plan
 
 
+def _gpu_failure_marker(build_dir: Path) -> Path:
+    return build_dir / ".affine_cuda_failed"
+
+
 def ensure_server(args) -> Path:
+    build_dir = ROOT / "build"
+    nvcc = find_nvcc()
+    want_cuda = (not args.no_cuda) and nvcc is not None
+
     srv = find_server()
     if srv is not None:
         if args.rebuild:
@@ -324,7 +332,21 @@ def ensure_server(args) -> Path:
         elif args.no_build:
             return srv
         elif not server_is_stale(srv) and find_cvector_generator() is not None:
-            return srv
+            cpu_build = _cache_cuda(build_dir) is False
+            if want_cuda and cpu_build:
+                marker = _gpu_failure_marker(build_dir)
+                failed_before = False
+                try:
+                    failed_before = marker.read_text(encoding="utf-8").strip() == repr(newest_source_mtime())
+                except OSError:
+                    pass
+                if failed_before:
+                    print("[build] WARNING: running the CPU-only llama-server - the CUDA build failed earlier")
+                    print("[build] WARNING: GPU acceleration is DISABLED; pass --rebuild to retry the CUDA build")
+                    return srv
+                print("[build] llama-server is CPU-only but CUDA is available - rebuilding with GPU support")
+            else:
+                return srv
         elif server_is_stale(srv):
             print("[build] sources changed since %s - incremental rebuild" % srv.name)
         else:
@@ -336,11 +358,12 @@ def ensure_server(args) -> Path:
     if cmake is None:
         raise SystemExit("cmake not found - install CMake or Visual Studio Build Tools")
 
-    build_dir = ROOT / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
     configured = _is_configured(build_dir)
 
-    use_cuda = (not args.no_cuda) and find_nvcc() is not None
+    if not args.no_cuda and nvcc is None:
+        print("[build] WARNING: CUDA toolkit (nvcc) not found - building CPU-only, no GPU acceleration")
+    use_cuda = want_cuda
     cached_cuda = _cache_cuda(build_dir) if configured else None
     if cached_cuda is not None and cached_cuda != use_cuda:
         print("[build] build cache was configured with cuda=%s - reconfiguring for cuda=%s"
@@ -350,10 +373,10 @@ def ensure_server(args) -> Path:
         configured = False
 
     plan = _build_plan(use_cuda)
-    nvcc = find_nvcc()
     limits = _nvcc_msvc_limits(nvcc) if nvcc is not None else None
 
     last_rc = 0
+    built_cuda = False
     cuda_failed = False
     for i, (cuda, vc, flags) in enumerate(plan):
         if i > 0:
@@ -364,6 +387,7 @@ def ensure_server(args) -> Path:
         last_rc = _run_cmake_build(cmake, build_dir, cuda, configured if i == 0 else False,
                                    vcvars=vc, cuda_flags=flags)
         if last_rc == 0:
+            built_cuda = cuda
             break
         cuda_failed = cuda_failed or cuda
 
@@ -371,6 +395,15 @@ def ensure_server(args) -> Path:
         raise SystemExit("build of llama-server failed")
     if cuda_failed and nvcc is not None:
         print_cuda_help(nvcc, _msvc_ver(plan[-1][1]) if plan[-1][1] else None, limits)
+        if not built_cuda:
+            print("[build] WARNING: falling back to the CPU-only build - GPU acceleration is DISABLED")
+            print("[build] WARNING: this build will be much slower; fix CUDA then pass --rebuild to retry")
+            try:
+                _gpu_failure_marker(build_dir).write_text(repr(newest_source_mtime()), encoding="utf-8")
+            except OSError:
+                pass
+    elif not built_cuda and want_cuda:
+        print("[build] WARNING: build finished WITHOUT CUDA - GPU acceleration is DISABLED")
 
     srv = find_server()
     if srv is None:

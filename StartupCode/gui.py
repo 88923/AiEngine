@@ -2,6 +2,7 @@
 # Proprietary license - see LICENSE-PROPRIETARY. Do not redistribute.
 """Local web GUI: proxies llama-server, shows affect bars, offers controls."""
 
+import hmac
 import http.client
 import json
 import socket
@@ -19,7 +20,7 @@ _CHAT = {"conn": None, "cancelled": False}
 _CHAT_LOCK = threading.Lock()
 
 
-def chat_json(url: str, payload: dict, timeout: float = 3600.0):
+def chat_json(url: str, payload: dict, timeout: float = 3600.0, api_key: str | None = None):
     """POST a chat request and keep the connection, so it can be closed on /api/cancel.
 
     llama-server cancels a generation when the client that asked for it drops the
@@ -28,6 +29,9 @@ def chat_json(url: str, payload: dict, timeout: float = 3600.0):
     u = urllib.parse.urlparse(url)
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     body = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
     try:
         conn.connect()
     except Exception as e:
@@ -36,7 +40,7 @@ def chat_json(url: str, payload: dict, timeout: float = 3600.0):
         _CHAT["conn"] = conn
         _CHAT["cancelled"] = False
     try:
-        conn.request("POST", u.path or "/", body=body, headers={"Content-Type": "application/json"})
+        conn.request("POST", u.path or "/", body=body, headers=headers)
         resp = conn.getresponse()
         return resp.status, resp.read().decode("utf-8", errors="replace")
     except Exception as e:
@@ -121,7 +125,6 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </div>
   <div class="side">
-    <div class="note" id="identity"></div>
     <div class="stat"><span>charge</span><span id="s-charge">-</span></div>
     <div class="stat"><span>temperature</span><span id="s-temp">-</span></div>
     <div class="stat"><span>affect endpoint</span><span id="s-aff">-</span></div>
@@ -151,9 +154,8 @@ INDEX_HTML = r"""<!doctype html>
 const EMOTIONS = __EMOTIONS__;
 const CHEMICALS = __CHEMICALS__;
 const REGARD = ["trust", "respect", "affection", "fear", "familiarity"];
-const IDENTITY = __IDENTITY__;
-const IDENTITY_INFO = __IDENTITY_INFO__;
-let history = [{ role: "system", content: IDENTITY }];
+const DEBUG = __DEBUG__;
+let history = [{ role: "system", content: "" }];
 let selfNote = "";
 let busy = false;
 let abortCtl = null;
@@ -217,20 +219,15 @@ function regardNote(r) {
   return "About the person you are talking to: " + parts.join("; ") + ".";
 }
 function systemMessage() {
-  return selfNote ? IDENTITY + "\n" + selfNote : IDENTITY;
+  return selfNote || "";
 }
 function applySelfNote(note) {
   if (note === selfNote) return;
   selfNote = note;
   history[0] = { role: "system", content: systemMessage() };
 }
-function showIdentity() {
-  const i = IDENTITY_INFO || {};
-  el("identity").textContent = (i.name || "?") + ", " + (i.age || "?") + " - " + (i.occupation || "?") + ", " + (i.city || "?");
-}
 
 async function refreshConfig() {
-  showIdentity();
   const r = await fetch("/api/config");
   const c = await r.json();
   makeBars("emo", c.emotions, "emo-");
@@ -288,7 +285,7 @@ async function send() {
     } else {
       const m = j.choices[0].message;
       bot.textContent = "";
-      if (m.reasoning_content) {
+      if (DEBUG && m.reasoning_content) {
         const t = document.createElement("div");
         t.className = "think";
         t.textContent = m.reasoning_content.trim();
@@ -411,14 +408,21 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n > 0 else b""
 
+    def _identity_auth_ok(self) -> bool:
+        password = (self.cfg.get("api_password") or "").strip()
+        if not password:
+            return True
+        auth = self.headers.get("Authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("X-Api-Password", "").strip()
+        return hmac.compare_digest(token, password)
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             html = (INDEX_HTML
                     .replace("__EMOTIONS__", json.dumps(EMOTIONS))
                     .replace("__CHEMICALS__", json.dumps(CHEMICALS))
-                    .replace("__IDENTITY__", json.dumps(self.cfg.get("identity_prompt", "")))
-                    .replace("__IDENTITY_INFO__", json.dumps(self.cfg.get("identity_info", {}))))
+                    .replace("__DEBUG__", json.dumps(bool(self.cfg.get("debug")))))
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/config":
@@ -431,11 +435,13 @@ class Handler(BaseHTTPRequestHandler):
             }).encode())
             return
         if path == "/api/health":
-            code, body = http_json(self.cfg["server_url"] + "/health", timeout=10)
+            code, body = http_json(self.cfg["server_url"] + "/health", timeout=10,
+                                   api_key=self.cfg.get("api_key"))
             self._send(code, body.encode())
             return
         if path == "/api/affect":
-            code, body = http_json(self.cfg["server_url"] + "/affect", timeout=10)
+            code, body = http_json(self.cfg["server_url"] + "/affect", timeout=10,
+                                   api_key=self.cfg.get("api_key"))
             if 200 <= code < 300:
                 try:
                     j = json.loads(body)
@@ -451,6 +457,17 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, json.dumps({"available": False, "note": "/affect returned %s: %s" % (code, body[:200])}).encode())
             return
+        if path == "/api/identity":
+            if not self._identity_auth_ok():
+                self._send(401, b'{"error":"API password required"}')
+                return
+            fn = self.cfg.get("identity_get")
+            if fn is None:
+                self._send(503, b'{"error":"identity API unavailable"}')
+                return
+            code, data = fn()
+            self._send(code, json.dumps(data).encode())
+            return
         self._send(404, b'{"error":"not found"}')
 
     def do_POST(self):
@@ -462,15 +479,44 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send(400, b'{"error":"bad json"}')
                 return
-            code, body = chat_json(self.cfg["server_url"] + "/v1/chat/completions", payload)
+            prompt = self.cfg.get("identity_prompt") or ""
+            if prompt and isinstance(payload, dict):
+                msgs = payload.get("messages")
+                if not isinstance(msgs, list):
+                    msgs = []
+                extra = ""
+                if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system":
+                    extra = str(msgs[0].get("content") or "")
+                    msgs = msgs[1:]
+                sys_content = prompt + (("\n" + extra) if extra else "")
+                payload["messages"] = [{"role": "system", "content": sys_content}] + msgs
+            code, body = chat_json(self.cfg["server_url"] + "/v1/chat/completions", payload,
+                                   api_key=self.cfg.get("api_key"))
             self._send(code, body.encode())
             return
         if path == "/api/cancel":
             self._send(200, json.dumps({"ok": True, "stopped": chat_cancel()}).encode())
             return
         if path == "/api/affect":
-            code, body = http_json(self.cfg["server_url"] + "/affect", json.loads(raw.decode("utf-8")) if raw else {}, method="POST")
+            code, body = http_json(self.cfg["server_url"] + "/affect", json.loads(raw.decode("utf-8")) if raw else {},
+                                   method="POST", api_key=self.cfg.get("api_key"))
             self._send(code, body.encode())
+            return
+        if path == "/api/identity":
+            if not self._identity_auth_ok():
+                self._send(401, b'{"error":"API password required"}')
+                return
+            try:
+                patch = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                self._send(400, b'{"error":"bad json"}')
+                return
+            fn = self.cfg.get("identity_update")
+            if fn is None:
+                self._send(503, b'{"error":"identity API unavailable"}')
+                return
+            code, data = fn(patch)
+            self._send(code, json.dumps(data).encode())
             return
         if path == "/api/quit":
             self._send(200, b'{"ok":true}')
