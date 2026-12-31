@@ -210,8 +210,23 @@ float llama_affect_regard_clamp(int32_t regard, float value) {
     return std::max(-1.0f, std::min(1.0f, value));
 }
 
+void llama_affect_bump_familiarity(struct llama_affect_state * state, float gain) {
+    if (state == nullptr || gain <= 0.0f) {
+        return;
+    }
+    state->regard[LLAMA_AFFECT_REGARD_FAMILIARITY] = llama_affect_regard_clamp(
+            LLAMA_AFFECT_REGARD_FAMILIARITY,
+            state->regard[LLAMA_AFFECT_REGARD_FAMILIARITY] + 0.002f);
+}
+
 static inline float llama_affect_dev(const struct llama_affect * a, int chem) {
     return a->state.chemicals[chem] - a->state.baselines[chem];
+}
+
+static inline bool llama_affect_is_user_source(int32_t source) {
+    return source == LLAMA_AFFECT_SOURCE_INPUT ||
+           source == LLAMA_AFFECT_SOURCE_CLASSIFIER ||
+           source == LLAMA_AFFECT_SOURCE_INTENT;
 }
 
 void llama_affect_reset(struct llama_affect * a) {
@@ -401,9 +416,7 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
     }
 
     // the user's words (and only the user's words): how the user is held modulates how much they land
-    const bool from_user = source == LLAMA_AFFECT_SOURCE_INPUT ||
-                           source == LLAMA_AFFECT_SOURCE_CLASSIFIER ||
-                           source == LLAMA_AFFECT_SOURCE_INTENT;
+    const bool from_user = llama_affect_is_user_source(source);
 
     // how highly the user is regarded modulates how much their words (and empathy) weigh
     float g_eff = g;
@@ -481,8 +494,6 @@ void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32
                 a->state.regard[LLAMA_AFFECT_REGARD_FEAR]      + 0.008f * s_neg - 0.004f * s_pos +
                 0.004f * llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_FEAR]) +
                 0.003f * llama_affect_clamp01(stimulus[LLAMA_AFFECT_EMO_ANXIETY]));
-        a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] = llama_affect_regard_clamp(LLAMA_AFFECT_REGARD_FAMILIARITY,
-                a->state.regard[LLAMA_AFFECT_REGARD_FAMILIARITY] + 0.002f);
 
         // conditioning: a familiar user's praise is calming by itself (the cue is the known user);
         // hostility from someone cared for hurts more
@@ -799,8 +810,7 @@ const char * llama_affect_intent_name(int32_t intent) {
     return LLAMA_AFFECT_INTENTS[intent].name;
 }
 
-// lowercase copy of the text, curly apostrophes folded to '
-static std::string llama_affect_lower(const char * text) {
+// lowercase copy of the text, curly apostrophes folded to 'static std::string llama_affect_lower(const char * text) {
     std::string out;
     if (text == nullptr) {
         return out;
@@ -989,6 +999,37 @@ static int32_t llama_affect_intent_match(const std::string & lower, int32_t * id
     return n;
 }
 
+// Does the user share a personal fact or preference, rather than just casual chat?
+static bool llama_affect_user_shared_fact(const std::string & lower) {
+    static const char * facts =
+        "my name is|my name's|call me|i'm called|i am called"
+        "|i'm from|i am from|i live in|i'm living in|i grew up|i was born"
+        "|i work at|i work as|i work for|i'm a student|i am a student|i study|i'm studying"
+        "|my birthday|my age|my job|my work|my family|my mom|my mother|my dad|my father"
+        "|my parents|my sister|my brother|my wife|my husband|my partner|my kids|my children"
+        "|my son|my daughter|my friend|my dog|my cat|my pet|my pets|my city|my hometown"
+        "|my country|my school|my major|my hobby|my hobbies|my favorite|my favourite"
+        "|i like|i love|i hate|i prefer|i enjoy|i'm into|i am into"
+        "|i'm interested in|i am interested in|i don't like|i do not like|i can't stand"
+        "|i'm allergic|i am allergic|i used to|i own|i have a dog|i have a cat"
+        "|i have a car|i have kids|i have children|i have a job|i have a degree"
+        "|remember that|remember i|just so you know|for the record";
+    const char * p = facts;
+    while (*p != '\0') {
+        const char * bar = strchr(p, '|');
+        const std::string phrase = bar != nullptr ? std::string(p, (size_t) (bar - p)) : std::string(p);
+        size_t pos = lower.find(phrase);
+        while (pos != std::string::npos) {
+            if (llama_affect_phrase_match(lower, pos, phrase.size())) {
+                return true;
+            }
+            pos = lower.find(phrase, pos + 1);
+        }
+        p = bar != nullptr ? bar + 1 : p + strlen(p);
+    }
+    return false;
+}
+
 static void llama_affect_intent_apply(struct llama_affect * a, const char * text, float gain) {
     if (a == nullptr || text == nullptr || gain <= 0.0f) {
         return;
@@ -1000,6 +1041,7 @@ static void llama_affect_intent_apply(struct llama_affect * a, const char * text
     }
 
     const float emph = llama_affect_emphasis(text);
+    const bool  user_shared_fact = llama_affect_user_shared_fact(lower);
 
     int32_t ids[16];
     const int32_t n = std::min<int32_t>(llama_affect_intent_match(lower, ids, 16), 16);
@@ -1020,10 +1062,18 @@ static void llama_affect_intent_apply(struct llama_affect * a, const char * text
         llama_affect_observe(a, stimulus, LLAMA_AFFECT_SOURCE_INTENT, gain);
 
         for (int k = 0; k < LLAMA_AFFECT_N_REGARD; ++k) {
+            // familiarity is learned from personal disclosure, not from casual speech acts
+            if (k == LLAMA_AFFECT_REGARD_FAMILIARITY) {
+                continue;
+            }
             if (rule.regard[k] != 0.0f) {
                 a->state.regard[k] = llama_affect_regard_clamp(k, a->state.regard[k] + rule.regard[k] * gain * emph);
             }
         }
+    }
+
+    if (user_shared_fact) {
+        llama_affect_bump_familiarity(&a->state, gain);
     }
 }
 

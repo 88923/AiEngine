@@ -104,7 +104,9 @@ def ensure_directions(model: Path, args) -> Path | None:
     print("[dirs] building per-emotion direction vectors in %s (runs the model once per emotion)" % out)
     cmd = [sys.executable, str(script), "--model", str(model),
            "--out", str(out), "--ngl", str(ngl)]
-    for lex in langdata.lexicon_paths(langdata.identity_languages()):
+    langs = langdata.identity_languages()
+    # direction prompts are one language; use the primary language only
+    for lex in langdata.lexicon_paths(langs[:1]):  # first (primary) language
         cmd += ["--lexicon", str(lex)]
     rc = popen(cmd).wait()
     if rc != 0 or not directions_ready(out):

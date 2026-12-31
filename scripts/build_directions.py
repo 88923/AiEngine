@@ -151,7 +151,8 @@ def main() -> int:
     else:
         try:
             from StartupCode import langdata
-            lex_paths = langdata.lexicon_paths(langdata.identity_languages())
+            # keep contrastive prompts in one language; use the primary identity language
+            lex_paths = langdata.lexicon_paths(langdata.identity_languages()[:1])
         except Exception:
             lex_paths = [ROOT / "data" / "lexicon.tsv"]
     for p in lex_paths:

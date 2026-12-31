@@ -1,0 +1,2 @@
+# Runtime dependencies for GuiStart.py and scripts/
+numpy>=1.24

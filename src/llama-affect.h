@@ -115,6 +115,9 @@ void llama_affect_tick(struct llama_affect * a, int64_t now_us);
 // apply a stimulus vector (LLAMA_AFFECT_N_EMOTIONS floats, 0..1) to the state
 void llama_affect_observe(struct llama_affect * a, const float * stimulus, int32_t source, float gain);
 
+// advance familiarity once for a user interaction (not once per token or intent)
+void llama_affect_bump_familiarity(struct llama_affect_state * state, float gain);
+
 // total emotional charge in [0, 1]
 float llama_affect_charge(const struct llama_affect * a);
 

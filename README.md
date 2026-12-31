@@ -111,7 +111,7 @@ A hybrid state machine inside the sampler.
   - `respect` -1..+1 (respect <-> contempt)
   - `affection` -1..+1 (love <-> hate)
   - `fear` -1..+1 (afraid of the user <-> safe with the user)
-  - `familiarity` 0..1 (unknown -> intimate)
+  - `familiarity` 0..1 (unknown -> intimate), advancing only when the user shares a personal fact or preference
 
   Bipolar dims are neutral at 0 and drift back towards it (a week half-life).
   Regard modulates appraisal: trust/respect scale how much the user's words
