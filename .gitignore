@@ -161,3 +161,5 @@ data/affect_state.json
 # AiMainServer secrets / users
 AiMainServer/.secret_key
 AiMainServer/users.json
+AiMainServer/usage.json
+AiMainServer/usage.json.corrupt

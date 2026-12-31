@@ -47,6 +47,15 @@ It never exposes worker URLs or keys to users.
      gunicorn worker + multiple threads, because the scheduler/cache is
      in-memory).
 
+Token accounting:
+  - Every completed chat response records usage from the worker (`usage` block;
+    streaming requests force `stream_options.include_usage` and parse the final
+    usage chunk).
+  - Per-user totals are stored atomically in AiMainServer/usage.json (mode 0600,
+    ignored by git); GET /api/usage returns the logged-in user's usage.
+  - Optional quotas in config.json: `token_quota_total` and
+    `token_quota_daily` (0 = unlimited). Calls over quota get HTTP 429.
+
 Notes:
   - The sticky cache lives in the main server's memory. If the main server
     restarts, it is lost; users are simply reassigned to the next free worker.

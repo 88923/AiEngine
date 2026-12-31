@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .spec import ROOT
+from .proc import popen
 
 SHARE_FILE = "AiWorker/share.AiEngine"
 
@@ -194,7 +195,7 @@ def start_ssh_forward(cfg: ShareConfig, local_port: int) -> subprocess.Popen | N
     print("[forward] starting SSH reverse tunnel: main server %s:%d -> local 127.0.0.1:%d"
           % (remote_host, cfg.remote_port, local_port))
     try:
-        proc = subprocess.Popen(cmd)
+        proc = popen(cmd)
     except Exception as e:
         print("[forward] WARN: could not start ssh: %s" % e)
         return None

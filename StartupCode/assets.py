@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .spec import ROOT, EMOTIONS
+from .proc import popen
 from . import langdata
 
 # Hidden KV priming exemplars (one short line per emotion, from public-domain books).
@@ -105,8 +106,8 @@ def ensure_directions(model: Path, args) -> Path | None:
            "--out", str(out), "--ngl", str(ngl)]
     for lex in langdata.lexicon_paths(langdata.identity_languages()):
         cmd += ["--lexicon", str(lex)]
-    r = subprocess.run(cmd)
-    if r.returncode != 0 or not directions_ready(out):
+    rc = popen(cmd).wait()
+    if rc != 0 or not directions_ready(out):
         print("[dirs] WARN: direction vectors incomplete - probe readout stays disabled")
         return None
     return out

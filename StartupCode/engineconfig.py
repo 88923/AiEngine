@@ -21,6 +21,7 @@ OPTION_KINDS = {
     "ctx_size": "int",
     "ngl": "int",
     "no_gpu": "bool",
+    "cache_reuse": "int",
     "beta": "float",
     "temp_k": "float",
     "gain": "float",
@@ -31,6 +32,14 @@ OPTION_KINDS = {
     "dirs": "str",
     "probe": "float",
     "think_budget": "int",
+    "repeat_last_n": "int",
+    "repeat_penalty": "float",
+    "presence_penalty": "float",
+    "frequency_penalty": "float",
+    "dry_multiplier": "float",
+    "dry_base": "float",
+    "dry_allowed_length": "int",
+    "dry_penalty_last_n": "int",
     "attn": "float",
     "attn_tau": "float",
     "prime": "int",
@@ -76,6 +85,8 @@ gui_port =
 ctx_size = 8192
 ngl = 99
 no_gpu = false
+# min prompt-cache chunk size for KV reuse (0 = off; 256 helps longer chats)
+cache_reuse = 256
 rebuild = false
 no_build = false
 no_cuda = false
@@ -100,6 +111,15 @@ prime = 48
 prime_dir =
 think_budget = 512
 think_openers =
+# repetition control (DRY + repetition penalty)
+repeat_last_n = 256
+repeat_penalty = 1.08
+presence_penalty = 0.0
+frequency_penalty = 0.0
+dry_multiplier = 0.8
+dry_base = 1.75
+dry_allowed_length = 2
+dry_penalty_last_n = 256
 identity_attn = 1.0
 no_identity_guard = false
 # password for the configure page API + GET/POST /api/identity (blank = no password;

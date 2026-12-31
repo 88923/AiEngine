@@ -18,6 +18,9 @@ DEFAULT_CONFIG = {
     "sticky_minutes": 30,
     "queue_timeout_seconds": 300,
     "health_cache_seconds": 5,
+    "usage_file": "usage.json",
+    "token_quota_total": 0,
+    "token_quota_daily": 0,
     "workers": [
         {
             "name": "worker-1",

@@ -19,6 +19,7 @@ from .model import ensure_model
 from .tables import ensure_table
 from .assets import ensure_priming, ensure_directions
 from .server import wait_health
+from .proc import popen
 from .gui import Handler
 from .share import (load_share_config, start_ssh_forward, stop_ssh_forward,
                     ensure_share_file, share_file_path)
@@ -52,6 +53,14 @@ def main() -> int:
     ap.add_argument("--dirs", default="directions", help="directory with per-emotion direction vectors ('' = off)")
     ap.add_argument("--probe", type=float, default=8.0, help="hidden-state probe readout strength (0 = off, builds the direction vectors on demand)")
     ap.add_argument("--think-budget", type=int, default=512, help="max tokens the model may spend thinking before it answers (-1 = unlimited, 0 = no thinking)")
+    ap.add_argument("--repeat-last-n", type=int, default=64, help="last n tokens considered by repetition penalties (0 = off)")
+    ap.add_argument("--repeat-penalty", type=float, default=1.0, help="repetition penalty (1.0 = off)")
+    ap.add_argument("--presence-penalty", type=float, default=0.0, help="presence repetition penalty (0.0 = off)")
+    ap.add_argument("--frequency-penalty", type=float, default=0.0, help="frequency repetition penalty (0.0 = off)")
+    ap.add_argument("--dry-multiplier", type=float, default=0.0, help="DRY repetition multiplier (0.0 = off)")
+    ap.add_argument("--dry-base", type=float, default=1.75, help="DRY base")
+    ap.add_argument("--dry-allowed-length", type=int, default=2, help="DRY allowed repetition length")
+    ap.add_argument("--dry-penalty-last-n", type=int, default=64, help="DRY scan window (0 = off)")
     ap.add_argument("--attn", type=float, default=0.5, help="emotion -> attention salience bias strength (0 = off)")
     ap.add_argument("--attn-tau", type=float, default=0.0, help="recency decay of the attention bias in tokens (0 = flat)")
     ap.add_argument("--prime", type=int, default=48, help="KV priming prefix token budget (0 = off)")
@@ -66,6 +75,7 @@ def main() -> int:
     ap.add_argument("--no-start-server", action="store_true", help="connect to an already running llama-server")
     ap.add_argument("--no-build", action="store_true", help="never build llama-server")
     ap.add_argument("--rebuild", action="store_true", help="force a rebuild of llama-server")
+    ap.add_argument("--cache-reuse", type=int, default=0, help="minimum prompt-cache chunk size for KV reuse (0 = disabled)")
     ap.add_argument("--no-cuda", action="store_true", help="never enable CUDA in the build")
     ap.add_argument("--no-download", action="store_true", help="never download a model")
     ap.add_argument("--no-table", action="store_true", help="never build the affect table")
@@ -100,10 +110,13 @@ def main() -> int:
     idt = {}
     idt_prompt = "I am a helpful person."
     languages = ["English"]
+    identity_prompt_file = ROOT / "data" / "identity_prompt.txt"
     if identity_mod is not None:
         try:
             idt = identity_mod.load_or_create()
             idt_prompt = identity_mod.prompt(idt)
+            identity_prompt_file.parent.mkdir(parents=True, exist_ok=True)
+            identity_prompt_file.write_text(idt_prompt + "\n", encoding="utf-8")
             if idt.get("languages"):
                 languages = idt.get("languages")
             # identity temperament seeds the affect baseline (only when the state file is new)
@@ -134,11 +147,11 @@ def main() -> int:
             current = identity_mod.load_or_create()
             updated = identity_mod.update_fields(current, patch)
             identity_mod.save(updated)
-            Handler.cfg["identity_prompt"] = identity_mod.prompt(updated)
-            Handler.cfg["identity_info"] = {
-                k: updated.get(k) for k in ("name", "age", "occupation", "city", "height_cm", "weight_kg")
-                if k in updated
-            }
+            prompt_text = identity_mod.prompt(updated)
+            identity_prompt_file.parent.mkdir(parents=True, exist_ok=True)
+            identity_prompt_file.write_text(prompt_text + "\n", encoding="utf-8")
+            if "identity_prompt" in Handler.cfg:
+                Handler.cfg["identity_prompt"] = prompt_text
             print("[identity] updated by API: %s" % updated.get("name"))
             return 200, updated
         except ValueError as e:
@@ -242,8 +255,22 @@ def main() -> int:
                "--port", str(server_port),
                "--ctx-size", str(args.ctx_size),
                "-ngl", str(ngl)]
+        if identity_prompt_file.exists():
+            cmd += ["--identity-prompt-file", str(identity_prompt_file)]
         if api_key:
             cmd += ["--api-key", api_key]
+        if args.cache_reuse and args.cache_reuse > 0:
+            cmd += ["--cache-reuse", str(args.cache_reuse)]
+        cmd += [
+            "--repeat-last-n", str(args.repeat_last_n),
+            "--repeat-penalty", str(args.repeat_penalty),
+            "--presence-penalty", str(args.presence_penalty),
+            "--frequency-penalty", str(args.frequency_penalty),
+            "--dry-multiplier", str(args.dry_multiplier),
+            "--dry-base", str(args.dry_base),
+            "--dry-allowed-length", str(args.dry_allowed_length),
+            "--dry-penalty-last-n", str(args.dry_penalty_last_n),
+        ]
         if args.think_budget >= 0:
             cmd += ["--reasoning-budget", str(args.think_budget)]
         if args.beta != 0.0:
@@ -271,7 +298,7 @@ def main() -> int:
         if args.think_openers is not None:
             cmd += ["--identity-think-seed", args.think_openers]
         print("starting:", " ".join(cmd))
-        proc = subprocess.Popen(cmd)
+        proc = popen(cmd)
         wait_health(server_url, proc)
         print("llama-server ready at", server_url)
     else:
@@ -297,7 +324,6 @@ def main() -> int:
         "model": model.name if model is not None else "",
         "beta": args.beta,
         "temp_k": args.temp_k,
-        "identity_prompt": idt_prompt,
         "debug": args.debug,
         "quit": quit_all,
     }

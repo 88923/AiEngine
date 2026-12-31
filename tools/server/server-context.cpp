@@ -1,4 +1,4 @@
-#include "server-context.h"
+﻿#include "server-context.h"
 #include <atomic>
 #include <thread>
 #include "base64.hpp"
@@ -32,6 +32,7 @@
 #include <exception>
 #include <memory>
 #include <filesystem>
+#include <iterator>
 #include <random>
 #include <utility>
 #include <fstream>
@@ -1408,7 +1409,324 @@ public:
         return out;
     }
 
-    // add the mood exemplar to the system message of a chat request (before the template renders it)
+    // add the identity prompt + regard note to the system message of a chat request
+    std::string identity_prompt_read() const {
+        if (params_base.sampling.identity_prompt_file.empty()) {
+            return "";
+        }
+        std::ifstream f(params_base.sampling.identity_prompt_file, std::ios::binary);
+        if (!f) {
+            return "";
+        }
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+            text.pop_back();
+        }
+        return text;
+    }
+
+    std::string affect_regard_note(const llama_affect_state & st) const {
+        const float fam       = st.regard[LLAMA_AFFECT_REGARD_FAMILIARITY];
+        const float trust     = st.regard[LLAMA_AFFECT_REGARD_TRUST];
+        const float respect   = st.regard[LLAMA_AFFECT_REGARD_RESPECT];
+        const float affection = st.regard[LLAMA_AFFECT_REGARD_AFFECTION];
+        const float fear      = st.regard[LLAMA_AFFECT_REGARD_FEAR];
+        std::vector<std::string> parts;
+        if (fam < 0.12f) {
+            parts.push_back("you have only just met them");
+        } else if (fam < 0.4f) {
+            parts.push_back("you have talked a few times");
+        } else {
+            parts.push_back("you know them well");
+        }
+        if (fear > 0.15f) {
+            parts.push_back("they make you uneasy");
+        } else if (trust < -0.15f) {
+            parts.push_back("you do not trust them");
+        } else if (trust > 0.15f) {
+            parts.push_back("you trust them");
+        }
+        if (respect > 0.15f) {
+            parts.push_back("you respect them");
+        } else if (respect < -0.15f) {
+            parts.push_back("you think little of them");
+        }
+        if (affection > 0.15f) {
+            parts.push_back("you are fond of them");
+        } else if (affection < -0.15f) {
+            parts.push_back("they get on your nerves");
+        }
+        std::string out = "About the person you are talking to: ";
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i) {
+                out += "; ";
+            }
+            out += parts[i];
+        }
+        out += ".";
+        return out;
+    }
+
+    // Append a dynamic note to the latest user message so the stable system prefix
+    // (identity prompt + conversation history) stays reusable in the KV prompt cache.
+    static void append_to_last_user(json & body, const std::string & note) {
+        if (note.empty() || !body.contains("messages") || !body.at("messages").is_array()) {
+            return;
+        }
+        json & msgs = body.at("messages");
+        for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+            json & m = *it;
+            if (!m.is_object() || !m.contains("role") || !m.contains("content")) {
+                continue;
+            }
+            if (m.at("role") != "user") {
+                continue;
+            }
+            if (!m.at("content").is_string()) {
+                return;
+            }
+            const std::string existing = m.at("content").get<std::string>();
+            m["content"] = existing.empty() ? note : (existing + "\n\n" + note);
+            return;
+        }
+    }
+
+    void identity_inject(json & body) {
+        const std::string block = identity_prompt_read();
+        if (!block.empty()) {
+            if (body.contains("messages") && body.at("messages").is_array() && body.at("messages").size() > 0) {
+                json & msgs = body.at("messages");
+                bool done = false;
+                for (size_t i = 0; i < msgs.size(); ++i) {
+                    json & m = msgs.at(i);
+                    if (!m.is_object() || !m.contains("role") || !m.contains("content")) {
+                        continue;
+                    }
+                    if (m.at("role") != "system") {
+                        continue;
+                    }
+                    if (!m.at("content").is_string()) {
+                        done = true; // multimodal system content: leave it alone
+                        break;
+                    }
+                    const std::string existing = m.at("content").get<std::string>();
+                    m["content"] = existing.empty() ? block : (block + "\n" + existing);
+                    done = true;
+                    break;
+                }
+                if (!done) {
+                    json nm = json::object();
+                    nm["role"]    = "system";
+                    nm["content"] = block;
+                    json arr = json::array();
+                    arr.push_back(nm);
+                    for (size_t i = 0; i < msgs.size(); ++i) {
+                        arr.push_back(msgs.at(i));
+                    }
+                    body["messages"] = arr;
+                }
+            }
+        }
+        llama_affect_state st;
+        {
+            std::lock_guard<std::mutex> lock(affect_mutex);
+            if (affect_has_state) {
+                st = affect_state;
+            } else {
+                llama_affect_state_default(&st);
+            }
+        }
+        append_to_last_user(body, affect_regard_note(st));
+    }
+
+    // Cut the oldest non-system messages when a chat request would overflow n_ctx.
+    // The newest user message and the system prompt are always kept.
+    void trim_messages_to_context(json & body) {
+        if (!body.contains("messages") || !body.at("messages").is_array()) {
+            return;
+        }
+        if (vocab == nullptr) {
+            return;
+        }
+        const int32_t n_ctx = n_ctx_slot();
+        if (n_ctx <= 0) {
+            return;
+        }
+        int32_t reserve = 1024;
+        for (const char * key : {"max_tokens", "max_completion_tokens", "n_predict"}) {
+            if (body.contains(key) && body.at(key).is_number_integer()) {
+                reserve += std::max(0, body.at(key).get<int>());
+                break;
+            }
+        }
+        auto count_text = [&](const json & v, auto && self) -> int64_t {
+            if (v.is_string()) {
+                return (int64_t) common_tokenize(vocab, v.get<std::string>(), false, true).size();
+            }
+            if (v.is_array()) {
+                int64_t total = 0;
+                for (const auto & item : v) {
+                    total += self(item, self);
+                }
+                return total;
+            }
+            if (v.is_object()) {
+                const bool is_image = v.contains("image_url")
+                    || (v.contains("type") && v.at("type").is_string()
+                        && (v.at("type").get<std::string>() == "image_url" || v.at("type").get<std::string>() == "input_image"));
+                if (is_image) {
+                    return 1024;
+                }
+                int64_t total = 0;
+                for (auto it = v.begin(); it != v.end(); ++it) {
+                    if (it.key() == "data" || it.key() == "url") {
+                        total += 256;
+                        continue;
+                    }
+                    total += self(it.value(), self);
+                }
+                return total;
+            }
+            return 0;
+        };
+        auto est_total = [&](const json & msgs) -> int64_t {
+            int64_t total = 0;
+            for (const auto & m : msgs) {
+                if (!m.is_object()) {
+                    total += 32;
+                    continue;
+                }
+                if (m.contains("content")) {
+                    total += count_text(m.at("content"), count_text);
+                }
+                for (const char * key : {"tool_calls", "function_call", "name"}) {
+                    if (m.contains(key)) {
+                        total += count_text(m.at(key), count_text);
+                    }
+                }
+                total += 32;
+            }
+            return total;
+        };
+        int64_t fixed_extra = 0;
+        for (const char * key : {"tools", "functions", "tool_choice", "response_format"}) {
+            if (body.contains(key)) {
+                fixed_extra += count_text(body.at(key), count_text);
+            }
+        }
+        const int32_t max_prompt = std::max(256, n_ctx - reserve - (int32_t) std::min<int64_t>(fixed_extra, n_ctx / 2));
+        json & msgs = body.at("messages");
+        while (msgs.size() > 1 && est_total(msgs) > max_prompt) {
+            size_t last_user = msgs.size();
+            for (size_t i = 0; i < msgs.size(); ++i) {
+                if (msgs.at(i).is_object() && msgs.at(i).value("role", "") == "user") {
+                    last_user = i;
+                }
+            }
+            size_t drop = msgs.size();
+            for (size_t i = 0; i < msgs.size(); ++i) {
+                if (!msgs.at(i).is_object()) {
+                    continue;
+                }
+                if (msgs.at(i).value("role", "") == "system" || i == last_user) {
+                    continue;
+                }
+                drop = i;
+                break;
+            }
+            if (drop == msgs.size()) {
+                break;
+            }
+            msgs.erase(drop);
+            SRV_WRN("context cutoff: dropped an old message to fit n_ctx=%d\n", n_ctx);
+        }
+        for (size_t i = 0; i < msgs.size();) {
+            if (!msgs.at(i).is_object()) {
+                msgs.erase(i);
+                continue;
+            }
+            const std::string role = msgs.at(i).value("role", "");
+            if (role == "system" || role == "user") {
+                break;
+            }
+            msgs.erase(i);
+        }
+        if (est_total(msgs) > max_prompt) {
+            // A single huge user message: flatten text parts and keep the tail.
+            auto collect_text = [&](const json & v, auto && self, std::string & out) -> void {
+                if (v.is_string()) {
+                    out += v.get<std::string>();
+                    return;
+                }
+                if (v.is_array()) {
+                    for (const auto & item : v) {
+                        self(item, self, out);
+                    }
+                    return;
+                }
+                if (v.is_object()) {
+                    if (v.contains("text") && v.at("text").is_string()) {
+                        out += v.at("text").get<std::string>();
+                        return;
+                    }
+                    if (v.contains("image_url")) {
+                        out += "[image]";
+                        return;
+                    }
+                    for (auto it = v.begin(); it != v.end(); ++it) {
+                        if (it.key() != "type") {
+                            self(it.value(), self, out);
+                        }
+                    }
+                }
+            };
+            for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+                if (!it->is_object() || it->value("role", "") != "user" || !it->contains("content")) {
+                    continue;
+                }
+                std::string text;
+                collect_text(it->at("content"), collect_text, text);
+                if (ctx_tgt != nullptr) {
+                    std::vector<llama_token> tokens = common_tokenize(vocab, text, false, true);
+                    if ((int32_t) tokens.size() > max_prompt) {
+                        tokens = std::vector<llama_token>(tokens.end() - max_prompt, tokens.end());
+                        text = common_detokenize(ctx_tgt, tokens, false);
+                    }
+                }
+                (*it)["content"] = text;
+                SRV_WRN("context cutoff: truncated the newest user message to fit n_ctx=%d\n", n_ctx);
+                break;
+            }
+        }
+    }
+
+    void trim_prompt_to_context(json & body) {
+        if (!body.contains("prompt") || !body.at("prompt").is_string() || vocab == nullptr || ctx_tgt == nullptr) {
+            return;
+        }
+        const int32_t n_ctx = n_ctx_slot();
+        if (n_ctx <= 0) {
+            return;
+        }
+        int32_t reserve = 1024;
+        for (const char * key : {"max_tokens", "max_completion_tokens", "n_predict"}) {
+            if (body.contains(key) && body.at(key).is_number_integer()) {
+                reserve += std::max(0, body.at(key).get<int>());
+                break;
+            }
+        }
+        const int32_t max_prompt = std::max(256, n_ctx - reserve);
+        const std::string prompt = body.at("prompt").get<std::string>();
+        std::vector<llama_token> tokens = common_tokenize(vocab, prompt, false, true);
+        if ((int32_t) tokens.size() <= max_prompt) {
+            return;
+        }
+        tokens = std::vector<llama_token>(tokens.end() - max_prompt, tokens.end());
+        body["prompt"] = common_detokenize(ctx_tgt, tokens, false);
+        SRV_WRN("context cutoff: truncated prompt to fit n_ctx=%d\n", n_ctx);
+    }
+
+    // add the mood exemplar to the latest user message (keeps the KV prompt-cache prefix stable)
     void affect_prime_inject(json & body) {
         if (params_base.sampling.affect_prime_budget <= 0 || affect_prime_text.empty()) {
             return;
@@ -1426,35 +1744,7 @@ public:
         if (text.empty()) {
             return;
         }
-        if (!body.contains("messages") || !body.at("messages").is_array() || body.at("messages").size() == 0) {
-            return;
-        }
-        json & msgs = body.at("messages");
-        for (size_t i = 0; i < msgs.size(); ++i) {
-            json & m = msgs.at(i);
-            if (!m.is_object() || !m.contains("role") || !m.contains("content")) {
-                continue;
-            }
-            const std::string role = m.at("role");
-            if (role != "system") {
-                continue;
-            }
-            if (!m.at("content").is_string()) {
-                return; // multimodal system content: leave it alone
-            }
-            m["content"] = m.at("content").get<std::string>() + "\n" + text;
-            return;
-        }
-        // no system message: put one in front
-        json nm = json::object();
-        nm["role"]    = "system";
-        nm["content"] = text;
-        json arr = json::array();
-        arr.push_back(nm);
-        for (size_t i = 0; i < msgs.size(); ++i) {
-            arr.push_back(msgs.at(i));
-        }
-        body["messages"] = arr;
+        append_to_last_user(body, text);
     }
 
     // Phase 6.2: push the emotion state into the context for the attention salience bias
@@ -7143,7 +7433,8 @@ void server_routes::init_routes() {
     this->post_completions = [this](const server_http_req & req) {
         auto res = create_response();
         std::vector<raw_buffer> files; // dummy
-        const json body = json::parse(req.body);
+        json body = json::parse(req.body);
+        ctx_server.trim_prompt_to_context(body);
         return handle_completions_impl(
             req,
             SERVER_TASK_TYPE_COMPLETION,
@@ -7155,7 +7446,8 @@ void server_routes::init_routes() {
     this->post_completions_oai = [this](const server_http_req & req) {
         auto res = create_response();
         std::vector<raw_buffer> files; // dummy
-        const json body = json::parse(req.body);
+        json body = json::parse(req.body);
+        ctx_server.trim_prompt_to_context(body);
         return handle_completions_impl(
             req,
             SERVER_TASK_TYPE_COMPLETION,
@@ -7168,7 +7460,9 @@ void server_routes::init_routes() {
         auto res = create_response();
         std::vector<raw_buffer> files;
         json body = json::parse(req.body);
+        ctx_server.identity_inject(body);
         ctx_server.affect_prime_inject(body);
+        ctx_server.trim_messages_to_context(body);
         common_chat_session session;
         json body_parsed = oaicompat_chat_params_parse(
             ctx_server.vocab,
@@ -7232,6 +7526,9 @@ void server_routes::init_routes() {
         json body = server_chat_convert_responses_to_chatcmpl(json::parse(req.body));
         SRV_DBG("%s\n", "Request converted: OpenAI Responses -> OpenAI Chat Completions");
         SRV_DBG("converted request: %s\n", body.dump().c_str());
+        ctx_server.identity_inject(body);
+        ctx_server.affect_prime_inject(body);
+        ctx_server.trim_messages_to_context(body);
         common_chat_session session;
         json body_parsed = oaicompat_chat_params_parse(
             ctx_server.vocab,
@@ -7533,6 +7830,9 @@ void server_routes::init_routes() {
         json body = server_chat_convert_anthropic_to_oai(json::parse(req.body));
         SRV_DBG("%s\n", "Request converted: Anthropic -> OpenAI Chat Completions");
         SRV_DBG("converted request: %s\n", body.dump().c_str());
+        ctx_server.identity_inject(body);
+        ctx_server.affect_prime_inject(body);
+        ctx_server.trim_messages_to_context(body);
         common_chat_session session;
         json body_parsed = oaicompat_chat_params_parse(
             ctx_server.vocab,

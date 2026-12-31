@@ -2243,6 +2243,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--identity-prompt-file"}, "PATH",
+        "identity prompt: text file prepended to the system message of every chat request (read on every request)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.identity_prompt_file = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--affect-table"}, "PATH",
         "engine-level affect: path to the token affect table (float16 [n_vocab * 21])",
         [](common_params & params, const std::string & value) {

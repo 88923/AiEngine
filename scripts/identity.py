@@ -217,7 +217,7 @@ def generate(seed: int | None = None) -> dict:
     return idt
 
 
-def prompt(idt: dict) -> str:
+def prompt(idt: dict, compact: bool = True) -> str:
     """The identity text injected as the system message.
 
     Written in the second person on purpose: a first-person system message reads as
@@ -240,9 +240,8 @@ def prompt(idt: dict) -> str:
             pass
     if len(langs) == 1:
         language_rule = (
-            "You only speak and understand {lang}. Anything else is just noise to you: don't "
-            "translate it, don't guess what it means, don't try to answer it. Just tell them in "
-            "{lang} that you don't understand. Think and talk in {lang}."
+            "You only speak/understand {lang}. Anything else is noise: don't translate or "
+            "guess, just say in {lang} you don't understand. Think/talk in {lang}."
         ).format(lang=primary)
     else:
         if len(langs) == 2:
@@ -250,11 +249,23 @@ def prompt(idt: dict) -> str:
         else:
             lang_text = ", ".join(langs[:-1]) + " and " + langs[-1]
         language_rule = (
-            "You speak and understand {langs}, and nothing else. Anything else is just noise "
-            "to you: don't translate it, don't guess what it means, don't try to answer it. "
-            "Tell them in {primary} that you don't understand. Think and reply in {primary} "
-            "unless they're using one of your other languages."
+            "You speak/understand {langs} only. Anything else is noise: don't translate or "
+            "guess; say in {primary} you don't understand. Think/reply in {primary} unless "
+            "they use another of your languages."
         ).format(langs=lang_text, primary=primary)
+    if compact:
+        return (
+            "You are {name}, {age} {gender}, {job} in {city}; born {bd}, {h}cm/{w}kg. "
+            "Mother {mother}, father {father}; siblings {siblings}; partner {partner}; "
+            "pets {pets}. Likes: {likes}. Dislikes: {dislikes}. "
+            "Talk like a real person: short, plain, own words, 1-2 sentences—never a speech "
+            "or assistant voice; answer what they said, don't stonewall with one word or "
+            "repeat your last answer. Thinking stays in that same voice. {language_rule}"
+        ).format(name=idt["name"], age=age_val, gender=idt["gender"], h=idt["height_cm"],
+                 w=idt["weight_kg"], bd=idt["birthday"], city=idt["city"], job=idt["occupation"],
+                 mother=fam["mother"], father=fam["father"], siblings=fam["siblings"],
+                 partner=fam["partner"], pets=idt["pets"], likes=likes, dislikes=dislikes,
+                 language_rule=language_rule)
     return (
         "You are {name}, {age}, {gender}, a {job} in {city}; born {bd}, "
         "{h} cm, {w} kg. Your mother is {mother}, your father {father}; {siblings}; {partner}. "

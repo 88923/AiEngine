@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from .spec import ROOT
+from .proc import popen as spawn_proc, run as run_proc
 
 def find_server() -> Path | None:
     for rel in ("build/bin/llama-server.exe", "build/bin/llama-server",
@@ -143,6 +144,11 @@ def find_nvcc() -> Path | None:
     return None
 
 
+def find_ccache() -> Path | None:
+    exe = shutil.which("ccache")
+    return Path(exe) if exe else None
+
+
 def _nvcc_release(nvcc: Path) -> str:
     # .../CUDA/v11.8/bin/nvcc.exe -> 11.8
     for part in reversed(nvcc.parts):
@@ -244,22 +250,64 @@ def _cache_cuda(build_dir: Path) -> bool | None:
     return m.group(1).upper() == "ON" if m else None
 
 
+def _cache_ccache(build_dir: Path) -> bool | None:
+    try:
+        text = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    m = re.search(r"^GGML_CCACHE:BOOL=(\w+)", text, re.M)
+    return m.group(1).upper() == "ON" if m else None
+
+
+def _toolchain_key(vcvars: Path | None) -> str:
+    return str(vcvars) if vcvars is not None else "native"
+
+
+def _toolchain_marker(build_dir: Path) -> Path:
+    return build_dir / ".affine_toolchain"
+
+
+def _build_jobs() -> int:
+    for env in ("AIENGINE_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL"):
+        raw = os.environ.get(env)
+        if raw:
+            try:
+                return max(1, int(raw))
+            except ValueError:
+                pass
+    cpus = os.cpu_count() or 2
+    # Keep the machine responsive: use about a third of the cores, capped at 8.
+    return max(1, min(24, cpus // 3))
+
+
 def _run_cmake_build(cmake: Path, build_dir: Path, use_cuda: bool, configured: bool,
-                     vcvars: Path | None = None, cuda_flags: str | None = None) -> int:
+                     vcvars: Path | None = None, cuda_flags: str | None = None,
+                     use_ccache: bool = False) -> int:
     build_dir.mkdir(parents=True, exist_ok=True)
+    has_cache = (build_dir / "CMakeCache.txt").exists()
     cfg = [str(cmake), "-S", str(ROOT), "-B", str(build_dir),
            "-DCMAKE_BUILD_TYPE=Release",
            "-DGGML_CUDA=" + ("ON" if use_cuda else "OFF"),
+           "-DGGML_CCACHE=" + ("ON" if use_ccache else "OFF"),
            "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TOOLS=ON", "-DLLAMA_BUILD_COMMON=ON"]
     if cuda_flags:
         cfg.append("-DCMAKE_CUDA_FLAGS=" + cuda_flags)
-    # --parallel: all cores
-    targets = [str(cmake), "--build", str(build_dir), "--parallel",
+    elif has_cache and use_cuda:
+        # clear a stale fallback flag when reconfiguring in place
+        cfg.append("-DCMAKE_CUDA_FLAGS=")
+    # Limited parallelism so the build does not starve the desktop.
+    jobs = _build_jobs()
+    if not configured:
+        print("[build] compile jobs: %d" % jobs)
+    targets = [str(cmake), "--build", str(build_dir), "--parallel", str(jobs),
                "--target", "llama-server", "llama-cvector-generator"]
 
     if configured:
         # incremental: ninja re-runs cmake itself when a CMakeLists changed
-        print("[build] incremental build ...")
+        print("[build] incremental build (changed files only) ...")
+    elif has_cache:
+        print("[build] reconfiguring in place (cuda=%s), keeping existing objects..."
+              % ("ON" if use_cuda else "OFF"))
     else:
         print("[build] configuring (cuda=%s)..." % ("ON" if use_cuda else "OFF"))
 
@@ -271,7 +319,7 @@ def _run_cmake_build(cmake: Path, build_dir: Path, use_cuda: bool, configured: b
         # one .bat, so the quoting of the paths through cmd.exe stays sane
         steps = ["@echo off", 'call "%s" >nul' % vcvars]
         if not configured:
-            if find_ninja() is not None:
+            if not has_cache and find_ninja() is not None:
                 cfg += ["-G", "Ninja"]
             steps.append(subprocess.list2cmdline(cfg))
             steps.append("if errorlevel 1 exit /b 1")
@@ -279,14 +327,14 @@ def _run_cmake_build(cmake: Path, build_dir: Path, use_cuda: bool, configured: b
         bat = build_dir / "_affine_build.bat"
         bat.parent.mkdir(parents=True, exist_ok=True)
         bat.write_text("\r\n".join(steps) + "\r\n", encoding="utf-8")
-        return subprocess.run([str(bat)]).returncode
+        return run_proc([str(bat)])
     if not configured:
-        if shutil.which("ninja"):
+        if not has_cache and shutil.which("ninja"):
             cfg += ["-G", "Ninja"]
-        r = subprocess.run(cfg)
-        if r.returncode != 0:
-            return r.returncode
-    return subprocess.run(targets).returncode
+        rc = run_proc(cfg)
+        if rc != 0:
+            return rc
+    return run_proc(targets)
 
 
 def _build_plan(use_cuda: bool) -> list[tuple[bool, Path | None, str | None]]:
@@ -364,12 +412,17 @@ def ensure_server(args) -> Path:
     if not args.no_cuda and nvcc is None:
         print("[build] WARNING: CUDA toolkit (nvcc) not found - building CPU-only, no GPU acceleration")
     use_cuda = want_cuda
+    use_ccache = find_ccache() is not None
     cached_cuda = _cache_cuda(build_dir) if configured else None
     if cached_cuda is not None and cached_cuda != use_cuda:
-        print("[build] build cache was configured with cuda=%s - reconfiguring for cuda=%s"
+        print("[build] build cache was configured with cuda=%s - reconfiguring for cuda=%s (objects kept)"
               % ("ON" if cached_cuda else "OFF", "ON" if use_cuda else "OFF"))
-        shutil.rmtree(build_dir, ignore_errors=True)
-        build_dir.mkdir(parents=True, exist_ok=True)
+        configured = False
+    cached_ccache = _cache_ccache(build_dir) if configured else None
+    if (cached_ccache is not None and cached_ccache != use_ccache) or (
+            configured and cached_ccache is None and not use_ccache):
+        print("[build] ccache is %s - setting GGML_CCACHE=%s (objects kept)"
+              % ("available" if use_ccache else "not installed", "ON" if use_ccache else "OFF"))
         configured = False
 
     plan = _build_plan(use_cuda)
@@ -378,21 +431,35 @@ def ensure_server(args) -> Path:
     last_rc = 0
     built_cuda = False
     cuda_failed = False
+    marker = _toolchain_marker(build_dir)
     for i, (cuda, vc, flags) in enumerate(plan):
         if i > 0:
-            # every retry starts clean: a failed CUDA configure leaves half-written files
             print("[build] retrying with cuda=%s%s"
                   % ("ON" if cuda else "OFF", (" (%s)" % flags) if flags else ""))
+        key = _toolchain_key(vc)
+        try:
+            previous = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            previous = ""
+        if (build_dir / "CMakeCache.txt").exists() and previous != key:
+            if previous:
+                print("[build] toolchain changed - cleaning build dir for a consistent cache")
             shutil.rmtree(build_dir, ignore_errors=True)
+            build_dir.mkdir(parents=True, exist_ok=True)
+            configured = False
+        try:
+            marker.write_text(key, encoding="utf-8")
+        except OSError:
+            pass
         last_rc = _run_cmake_build(cmake, build_dir, cuda, configured if i == 0 else False,
-                                   vcvars=vc, cuda_flags=flags)
+                                   vcvars=vc, cuda_flags=flags, use_ccache=use_ccache)
         if last_rc == 0:
             built_cuda = cuda
             break
         cuda_failed = cuda_failed or cuda
 
     if last_rc != 0:
-        raise SystemExit("build of llama-server failed")
+        raise SystemExit("build of llama-server failed (delete the build folder only if the cache is corrupted)")
     if cuda_failed and nvcc is not None:
         print_cuda_help(nvcc, _msvc_ver(plan[-1][1]) if plan[-1][1] else None, limits)
         if not built_cuda:

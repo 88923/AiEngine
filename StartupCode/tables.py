@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .spec import ROOT
+from .proc import popen
 from . import langdata
 
 
@@ -57,8 +58,8 @@ def ensure_table(model: Path, args) -> Path | None:
     key = _language_key()
     out = t if t is not None else model.with_suffix(".affect.%s.bin" % key)
     print("[table] building %s%s" % (out, " (lexicon changed)" if t is not None else ""))
-    r = subprocess.run([sys.executable, str(script), "--model", str(model), "--out", str(out)])
-    if r.returncode != 0 or not out.exists():
+    rc = popen([sys.executable, str(script), "--model", str(model), "--out", str(out)]).wait()
+    if rc != 0 or not out.exists():
         print("[table] WARN: affect table build failed - the engine will run without a table")
         return None
     return out

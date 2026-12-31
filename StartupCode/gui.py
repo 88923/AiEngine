@@ -156,7 +156,6 @@ const CHEMICALS = __CHEMICALS__;
 const REGARD = ["trust", "respect", "affection", "fear", "familiarity"];
 const DEBUG = __DEBUG__;
 let history = [{ role: "system", content: "" }];
-let selfNote = "";
 let busy = false;
 let abortCtl = null;
 function el(id) { return document.getElementById(id); }
@@ -193,40 +192,6 @@ function setBars(names, prefix, obj, bipolar) {
     if (val) val.textContent = v.toFixed(2);
   }
 }
-// how she sees the person she is talking to, from the regard the affect engine keeps. The note
-// only changes when a regard bucket flips: the system message is the KV-cache prefix, so every
-// change re-reads the whole conversation
-function regardVal(r, k) {
-  if (!r) return 0;
-  const v = Array.isArray(r) ? r[REGARD.indexOf(k)] : r[k];
-  return Number(v) || 0;
-}
-function regardNote(r) {
-  if (!r) return "";
-  const parts = [];
-  const fam = regardVal(r, "familiarity"), tr = regardVal(r, "trust"), re = regardVal(r, "respect");
-  const af = regardVal(r, "affection"), fe = regardVal(r, "fear");
-  if (fam < 0.12) parts.push("you have only just met them");
-  else if (fam < 0.4) parts.push("you have talked a few times");
-  else parts.push("you know them well");
-  if (fe > 0.15) parts.push("they make you uneasy");
-  else if (tr < -0.15) parts.push("you do not trust them");
-  else if (tr > 0.15) parts.push("you trust them");
-  if (re > 0.15) parts.push("you respect them");
-  else if (re < -0.15) parts.push("you think little of them");
-  if (af > 0.15) parts.push("you are fond of them");
-  else if (af < -0.15) parts.push("they get on your nerves");
-  return "About the person you are talking to: " + parts.join("; ") + ".";
-}
-function systemMessage() {
-  return selfNote || "";
-}
-function applySelfNote(note) {
-  if (note === selfNote) return;
-  selfNote = note;
-  history[0] = { role: "system", content: systemMessage() };
-}
-
 async function refreshConfig() {
   const r = await fetch("/api/config");
   const c = await r.json();
@@ -251,7 +216,6 @@ async function refreshAffect() {
     setBars(EMOTIONS, "emo-", a.emotions);
     setBars(CHEMICALS, "chem-", a.chemicals);
     setBars(REGARD, "reg-", a.regard, true);
-    applySelfNote(regardNote(a.regard));
     el("note").textContent = a.last_event || "";
   } catch (e) {
     el("s-aff").textContent = "error";
@@ -324,7 +288,7 @@ async function cancelSend() {
   if (abortCtl) abortCtl.abort();
 }
 function resetChat() {
-  history = [{ role: "system", content: systemMessage() }];
+  history = [{ role: "system", content: "" }];
   el("log").innerHTML = "";
   refreshAffect();
 }
@@ -479,17 +443,6 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send(400, b'{"error":"bad json"}')
                 return
-            prompt = self.cfg.get("identity_prompt") or ""
-            if prompt and isinstance(payload, dict):
-                msgs = payload.get("messages")
-                if not isinstance(msgs, list):
-                    msgs = []
-                extra = ""
-                if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system":
-                    extra = str(msgs[0].get("content") or "")
-                    msgs = msgs[1:]
-                sys_content = prompt + (("\n" + extra) if extra else "")
-                payload["messages"] = [{"role": "system", "content": sys_content}] + msgs
             code, body = chat_json(self.cfg["server_url"] + "/v1/chat/completions", payload,
                                    api_key=self.cfg.get("api_key"))
             self._send(code, body.encode())

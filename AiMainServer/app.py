@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import uuid
@@ -15,6 +16,7 @@ from flask import (Flask, Response, jsonify, redirect, render_template, request,
 
 from .config import BASE_DIR, load_config
 from .scheduler import QueueTimeout, Scheduler
+from .usage import UsageStore, extract_usage
 from .users import bootstrap_admin, verify_user
 
 
@@ -86,6 +88,8 @@ def create_app(cfg: dict | None = None) -> Flask:
         health_cache_seconds=cfg.get("health_cache_seconds", 5),
     )
     app.extensions["scheduler"] = scheduler
+    usage = UsageStore(cfg)
+    app.extensions["usage"] = usage
     bootstrap_admin(cfg)
 
     app.jinja_env.globals["csrf_token"] = _csrf
@@ -136,6 +140,11 @@ def create_app(cfg: dict | None = None) -> Flask:
     def api_health():
         return jsonify({"ok": True, "scheduler": scheduler.snapshot()})
 
+    @app.get("/api/usage")
+    @_login_required
+    def api_usage():
+        return jsonify(usage.snapshot(session.get("user")))
+
     @app.post("/api/chat")
     @_login_required
     def api_chat():
@@ -144,6 +153,12 @@ def create_app(cfg: dict | None = None) -> Flask:
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"error": "expected JSON object"}), 400
+
+        username = session.get("user")
+        allowed, usage_info = usage.check(username)
+        if not allowed:
+            return jsonify({"error": usage_info.get("error", "token quota exceeded"),
+                            "usage": usage_info}), 429
 
         sid = session.get("sid") or session.get("user") or "anonymous"
         try:
@@ -155,6 +170,12 @@ def create_app(cfg: dict | None = None) -> Flask:
         headers = {"Content-Type": "application/json"}
         headers.update(worker.headers())
         stream = bool(payload.get("stream"))
+        if stream:
+            payload = dict(payload)
+            opts = payload.get("stream_options")
+            opts = dict(opts) if isinstance(opts, dict) else {}
+            opts["include_usage"] = True
+            payload["stream_options"] = opts
 
         if stream:
             try:
@@ -173,13 +194,45 @@ def create_app(cfg: dict | None = None) -> Flask:
                 return Response(body, status=status, content_type=ctype)
 
             def generate():
+                buf = ""
+                usage_data = None
+                finished = False
+
+                def scan_line(line):
+                    nonlocal usage_data
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        return
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        return
+                    try:
+                        u = extract_usage(json.loads(data))
+                        if u:
+                            usage_data = u
+                    except Exception:
+                        pass
+
                 try:
                     for chunk in upstream.iter_content(chunk_size=None):
-                        if chunk:
-                            yield chunk
+                        if not chunk:
+                            continue
+                        buf += chunk.decode("utf-8", errors="ignore")
+                        while "\n" in buf:
+                            line, buf = buf.split("\n", 1)
+                            scan_line(line)
+                        yield chunk
+                    if buf.strip():
+                        scan_line(buf)
+                    finished = True
                 except Exception:
                     scheduler.mark_unhealthy(worker.name)
                 finally:
+                    if finished:
+                        if usage_data:
+                            usage.record(username, *usage_data)
+                        else:
+                            usage.record(username, 0, 0, 0)
                     try:
                         upstream.close()
                     except Exception:
@@ -204,6 +257,16 @@ def create_app(cfg: dict | None = None) -> Flask:
             return jsonify({"error": "worker unreachable: %s" % e}), 502
         finally:
             scheduler.release(worker.name)
+        if 200 <= status < 300:
+            try:
+                data = json.loads(body.decode("utf-8")) if body else {}
+                u = extract_usage(data)
+                if u:
+                    usage.record(username, *u)
+                else:
+                    usage.record(username, 0, 0, 0)
+            except Exception:
+                usage.record(username, 0, 0, 0)
         return Response(body, status=status, content_type=ctype)
 
     return app

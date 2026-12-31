@@ -293,6 +293,7 @@ struct common_params_sampling {
     // openers taken from how a person's thoughts are written in a novel: the pronoun, the
     // interjection, the plain lead-in - never a labelled analysis outline
     std::string identity_think_seed  = "I,I'm,I've,I'd,I'll,It,It's,That,That's,This,He,She,They,Them,We,Us,So,Well,Now,Here,There,Yes,No,Look,Wait,Right,All,And,But,If,What,Why,How";
+    std::string identity_prompt_file = "data/identity_prompt.txt"; // path to a text file prepended to the chat system message
 
     uint64_t user_sampling_config = 0; // bitfield to track user-specified samplers
 
