@@ -1,27 +1,38 @@
 @echo off
+setlocal
+cd /d "%~dp0"
 
-REM Ensure the virtual environment is set up
-python -m pip install --upgrade pip
-pip install virtualenv
-
-REM Create the virtual environment if it doesn't exist
-if not exist ".venv" (
-    python -m venv .venv
+where python >nul 2>&1
+if errorlevel 1 (
+    echo Python was not found in PATH.
+    pause
+    exit /b 1
 )
 
-REM Activate the virtual environment
-call .venv\Scripts\activate
+if not exist ".venv\Scripts\python.exe" (
+    python -m venv .venv
+    if errorlevel 1 (
+        echo Failed to create the virtual environment.
+        pause
+        exit /b 1
+    )
+)
 
-REM Install dependencies from requirements.txt
-pip install -r requirements.txt
+call ".venv\Scripts\activate.bat"
 
-REM Run the Python script
-:loop
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo Failed to install Python dependencies.
+    pause
+    exit /b 1
+)
+
 python GuiStart.py
-echo Script crashed or exited. Restarting in 5 seconds...
-timeout /t 5
-goto loop
-
-REM Clean up
-deactivate
-del tunnel_url.txt
+set "RC=%errorlevel%"
+if not "%RC%"=="0" (
+    echo GuiStart.py failed with exit code %RC%.
+    pause
+    exit /b %RC%
+)
+endlocal

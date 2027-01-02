@@ -810,7 +810,8 @@ const char * llama_affect_intent_name(int32_t intent) {
     return LLAMA_AFFECT_INTENTS[intent].name;
 }
 
-// lowercase copy of the text, curly apostrophes folded to 'static std::string llama_affect_lower(const char * text) {
+// Lowercase copy of the text; fold curly apostrophes to ASCII apostrophes.
+static std::string llama_affect_lower(const char * text) {
     std::string out;
     if (text == nullptr) {
         return out;
